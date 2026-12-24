@@ -11,6 +11,7 @@ import { ApplyPage } from './public/pages/ApplyPage';
 import { PrimaryButton } from './public/PublicUI';
 import { getDeviceClientInfo } from '../utils/deviceFingerprint';
 import { useBackdropDismiss, useEscapeDismiss } from '../utils/modalDismiss';
+import { signInWithEmailSupabase } from '../supabase';
 
 interface LandingPageProps {
   universities: University[];
@@ -227,7 +228,6 @@ export function LandingPage({
       let data = await res.json().catch(() => ({}));
       if (!res.ok && authTab === 'login' && resetMode === 'none') {
         try {
-          const { signInWithEmailSupabase } = await import('../supabase');
           const sbRes = await signInWithEmailSupabase(loginForm.email.trim().toLowerCase(), loginForm.password);
           if (sbRes.ok && sbRes.accessToken) {
             const exRes = await fetch('/api/auth/google-session', {

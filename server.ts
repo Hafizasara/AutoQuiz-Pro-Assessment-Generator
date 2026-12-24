@@ -514,6 +514,7 @@ const adminActivationStore = new Map<string, StoredAdminActivation>();
 const authAccountStore = new Map<string, StoredAuthAccount>();
 const usedInvitationCodeHashes = new Set<string>();
 const redeemedTokenHashes = new Set<string>();
+const processedWebhookIds = new Set<string>();
 
 interface PendingPasswordChange {
   email: string;
@@ -1629,7 +1630,6 @@ function getStripeModeLabel(): 'live' | 'test' | 'unconfigured' {
 
 const billingLedgerStore = new Map<string, ServerBillingRecord>();
 const processedIdempotencyKeys = new Map<string, ServerBillingRecord>();
-const processedWebhookIds = new Set<string>();
 const stripeSessionToInvoice = new Map<string, string>();
 
 async function startServer() {
@@ -1640,9 +1640,11 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    const isProd = process.env.NODE_ENV === 'production';
+    const scriptSrc = isProd ? "script-src 'self' 'unsafe-inline'" : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
     res.setHeader(
       'Content-Security-Policy',
-      "object-src 'none'; base-uri 'self'; form-action 'self' https://checkout.stripe.com https://*.supabase.co https://accounts.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://api.stripe.com; frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.stripe.com https://js.stripe.com;"
+      `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self' https://checkout.stripe.com https://*.supabase.co https://accounts.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://api.stripe.com; frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.stripe.com https://js.stripe.com;`
     );
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1946,9 +1948,16 @@ async function startServer() {
     const isAllowedHost = (host: string | null) => {
       if (!host) return false;
       if (reqHost && host === reqHost) return true;
-      if (forwardedHost && host === forwardedHost) return true;
       if (configuredAppHost && host === configuredAppHost) return true;
-      if (host.startsWith('localhost:') || host.startsWith('127.0.0.1:')) return true;
+      if (forwardedHost && configuredAppHost && forwardedHost === configuredAppHost && host === forwardedHost) {
+        return true;
+      }
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        (host.startsWith('localhost:') || host.startsWith('127.0.0.1:'))
+      ) {
+        return true;
+      }
       return false;
     };
 
@@ -2366,6 +2375,9 @@ async function startServer() {
   app.get('/api/public/intake', async (req, res) => {
     const emailFilter = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
     if (emailFilter) {
+      if (!checkActionRateLimit(`intake-lookup:${req.ip || 'local'}`, 20, 15 * 60 * 1000)) {
+        return res.status(429).json({ error: 'Too many status lookup requests. Please wait before trying again.' });
+      }
       if (!isValidEmail(emailFilter)) {
         return res.status(400).json({ error: 'Please provide a valid email address for status lookup.' });
       }
@@ -2377,7 +2389,6 @@ async function startServer() {
           status: item.status,
           createdAt: item.createdAt,
           ...(item.universityName ? { universityName: item.universityName } : {}),
-          ...(item.fullName ? { fullName: item.fullName } : {}),
         }));
       return res.json({ records });
     }
@@ -4028,9 +4039,10 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     }
     const tenantCustomAmount = resolveTenantEntitlement(cleanUniId, tenantPlanStore, workspaceData.universities)?.customLimits?.priceAmount;
     const parsedCustom = Number(customAmount);
+    const canOverrideCustomAmount = adminSession.role === 'super_admin';
     const effectiveAmount =
       planId === 'plan_custom'
-        ? Number.isFinite(parsedCustom) && parsedCustom >= 1 && parsedCustom <= 500000
+        ? canOverrideCustomAmount && Number.isFinite(parsedCustom) && parsedCustom >= 1 && parsedCustom <= 500000
           ? Math.round(parsedCustom)
           : tenantCustomAmount && tenantCustomAmount >= 1
             ? Math.round(tenantCustomAmount)
@@ -4130,10 +4142,8 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
       return res.status(400).json({ error: 'A valid Stripe Checkout sessionId is required.' });
     }
 
-    const resolvedAuth = await resolveVerifiedSession(req);
-    if (resolvedAuth.state === 'invalid') {
-      return res.status(401).json({ error: '401 Unauthorized: Session token is invalid or expired.' });
-    }
+    const adminSession = await requireAdminAccess(req, res, ['super_admin', 'university_admin']);
+    if (!adminSession) return;
 
     const stripe = getStripeClient();
     if (!stripe) {
@@ -4143,12 +4153,7 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     try {
       const session = await stripe.checkout.sessions.retrieve(sessionId);
       const uniId = session.metadata?.universityId?.trim() || '';
-      if (
-        resolvedAuth.state === 'ok' &&
-        resolvedAuth.session.role !== 'super_admin' &&
-        uniId &&
-        resolvedAuth.session.universityId !== uniId
-      ) {
+      if (adminSession.role !== 'super_admin' && (!uniId || adminSession.universityId !== uniId)) {
         return res.status(403).json({ error: '403 Forbidden: Cannot inspect billing sessions for another university.' });
       }
       const uniName = session.metadata?.universityName?.trim() || uniId;
@@ -8659,10 +8664,22 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get('*', (_req, res) => {
+        res.json({
+          ok: true,
+          service: 'AutoQuiz Pro API',
+          status: 'running',
+          health: '/api/health',
+        });
+      });
+    }
   }
 
   // Global safe Express error handler (prevents leaking stack traces or internal details)

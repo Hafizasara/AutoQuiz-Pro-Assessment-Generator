@@ -1,0 +1,20 @@
+{
+  "installCommand": "npm install --legacy-peer-deps",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://REPLACE_WITH_RENDER_BACKEND_URL/api/:path*"
+    },
+    {
+      "source": "/auth/callback",
+      "destination": "https://REPLACE_WITH_RENDER_BACKEND_URL/auth/callback"
+    },
+    {
+      "source": "/((?!assets/|api/|auth/callback).*)",
+      "destination": "/index.html"
+    }
+  ]
+}
+

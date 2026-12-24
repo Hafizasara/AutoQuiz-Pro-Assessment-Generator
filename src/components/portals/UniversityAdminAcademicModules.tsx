@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Check,
   CheckCircle2,
   CreditCard,
   Download,
@@ -3854,15 +3855,122 @@ export function UniversityAdminAcademicModules({
   // 10. SUBSCRIPTION & PLAN (Read-Only Entitlements + Renewal Checkout)
   const plan = resolveUniversityPlan(university);
   const uniBilling = billing.filter((b) => b.universityId === university.id);
+  const paidUniBilling = uniBilling.filter((b) => b.status === 'paid' || b.status === 'succeeded');
+  const pendingUniBilling = uniBilling.filter((b) => b.status === 'pending');
+  const totalUniPaid = paidUniBilling.reduce((sum, tx) => sum + tx.amount, 0);
+  const allPlans = Object.values(PLAN_CATALOG);
   const viewingTx = viewingTxId ? uniBilling.find((b) => b.id === viewingTxId) || null : null;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-[#0F172A] dark:text-slate-100">Institution Subscription &amp; Billing History</h1>
+        <h1 className="text-2xl font-bold text-[#0F172A] dark:text-slate-100">Plan &amp; Billing</h1>
         <p className="text-sm text-[#64748B] dark:text-slate-400">
-          View active plan entitlements, invoices, and submit renewal or upgrade checkouts. Global plan tiers are governed by Super Admin.
+          Compare plans, manage your active subscription, pay via Stripe, and review institutional invoices.
         </p>
+      </div>
+
+      {/* Billing KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Current Plan</div>
+          <div className="mt-1 text-base font-bold text-[#0F172A] dark:text-slate-100 truncate">{plan.name}</div>
+          <div className="mt-0.5 text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+            {university.subscriptionStatus}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Total Paid</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#0F172A] dark:text-slate-100">
+            ${totalUniPaid.toLocaleString()}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
+            {paidUniBilling.length} paid invoice{paidUniBilling.length === 1 ? '' : 's'}
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Pending Invoices</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+            {pendingUniBilling.length}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">Awaiting payment</div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+          <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Current Term Ends</div>
+          <div className="mt-1 text-base font-bold font-mono text-[#0F172A] dark:text-slate-100">
+            {university.endDate || '—'}
+          </div>
+          <div className="mt-0.5 text-[11px] font-mono text-[#64748B] dark:text-slate-400">
+            Started {university.startDate || '—'}
+          </div>
+        </div>
+      </div>
+
+      {/* Plan Comparison Grid */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-[#0F172A] dark:text-slate-100">Available Plans</h2>
+          <span className="text-xs text-[#64748B] dark:text-slate-400">Select a plan below to load it into Stripe Checkout</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {allPlans.map((tier) => {
+            const isCurrent = university.subscriptionTier === tier.id;
+            const isSelected = renewPlan === tier.id;
+            const displayPrice =
+              tier.id === 'plan_custom' && isCurrent ? plan.priceAmount : tier.priceAmount;
+            return (
+              <div
+                key={tier.id}
+                className={`bg-white dark:bg-slate-900 rounded-xl p-4 flex flex-col justify-between gap-4 border transition-colors ${
+                  isSelected
+                    ? 'border-[#4F46E5] ring-1 ring-[#4F46E5]'
+                    : isCurrent
+                    ? 'border-emerald-300 dark:border-emerald-700'
+                    : 'border-[#E2E8F0] dark:border-slate-800'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#0F172A] dark:text-slate-100">{tier.name}</h3>
+                    {isCurrent && (
+                      <span className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/70">
+                        Current
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-2xl font-bold font-mono text-[#0F172A] dark:text-slate-100">
+                      ${displayPrice.toLocaleString()}
+                    </span>
+                    <span className="text-[11px] text-[#64748B] dark:text-slate-400">{tier.cadenceLabel}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[#475569] dark:text-slate-300">
+                    {tier.maxTeachers}T · {tier.maxStudents.toLocaleString()}S · {tier.dailyAiRunsLimit.toLocaleString()} AI/day
+                  </div>
+                  <ul className="space-y-1.5 pt-2 border-t border-[#F1F5F9] dark:border-slate-800/80 text-[11px] text-[#475569] dark:text-slate-300">
+                    {tier.features.slice(0, 4).map((feat) => (
+                      <li key={feat} className="flex items-start gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRenewPlan(tier.id)}
+                  className={`w-full py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'bg-[#4F46E5] text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-[#0F172A] dark:text-slate-100 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 hover:text-[#4F46E5] dark:hover:text-indigo-400'
+                  }`}
+                >
+                  {isSelected ? 'Selected for Checkout' : isCurrent ? 'Renew Current Plan' : 'Select Plan'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -4222,36 +4330,44 @@ export function UniversityAdminAcademicModules({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
-              {uniBilling.map((tx) => (
-                <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 transition-colors">
-                  <td className="py-3 px-4 font-mono font-semibold text-[#0F172A] dark:text-slate-100">{tx.invoiceNumber}</td>
-                  <td className="py-3 px-4 text-[#0F172A] dark:text-slate-100">{PLAN_CATALOG[tx.planId].name}</td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold">
-                    {tx.amount.toLocaleString()} {tx.currency}
-                  </td>
-                  <td
-                    className={`py-3 px-4 font-semibold ${
-                      tx.status === 'paid' || tx.status === 'succeeded'
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : tx.status === 'pending'
-                        ? 'text-amber-700 dark:text-amber-400'
-                        : 'text-red-600 dark:text-red-400'
-                    }`}
-                  >
-                    {tx.status}
-                  </td>
-                  <td className="py-3 px-4 font-mono text-[#64748B] dark:text-slate-400">{tx.createdAt}</td>
-                  <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => setViewingTxId(tx.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 rounded-lg shadow-2xs transition-colors cursor-pointer"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>View</span>
-                    </button>
+              {uniBilling.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 px-4 text-center text-xs text-[#64748B] dark:text-slate-400">
+                    No invoices yet. Select a plan above and complete checkout via Stripe to view your billing history here.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                uniBilling.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/70 transition-colors">
+                    <td className="py-3 px-4 font-mono font-semibold text-[#0F172A] dark:text-slate-100">{tx.invoiceNumber}</td>
+                    <td className="py-3 px-4 text-[#0F172A] dark:text-slate-100">{PLAN_CATALOG[tx.planId].name}</td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold">
+                      {tx.amount.toLocaleString()} {tx.currency}
+                    </td>
+                    <td
+                      className={`py-3 px-4 font-semibold ${
+                        tx.status === 'paid' || tx.status === 'succeeded'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : tx.status === 'pending'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {tx.status}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[#64748B] dark:text-slate-400">{tx.createdAt}</td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => setViewingTxId(tx.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 rounded-lg shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>View</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

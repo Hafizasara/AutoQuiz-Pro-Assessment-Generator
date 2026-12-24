@@ -206,6 +206,36 @@ export function onSupabaseAuthChange(listener: (user: SupabaseAuthUser | null) =
 
 export async function signInWithGoogleSupabase(): Promise<{ ok: boolean; error?: string }> {
   const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+
+  // Outside an iframe (e.g. localhost or standalone tab), use a normal full-page redirect
+  // to avoid popup/COOP errors such as "Google sign-in window was closed before completing."
+  if (!isInIframe) {
+    const client = await getSupabaseClient();
+    if (!client) {
+      return {
+        ok: false,
+        error:
+          'Supabase Auth is not configured yet. Set SUPABASE_URL and SUPABASE_ANON_KEY in Settings → Secrets.',
+      };
+    }
+    const { data, error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: window.location.origin,
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      return { ok: false, error: error.message || 'Unable to start Google sign-in.' };
+    }
+    if (data?.url) {
+      window.location.assign(data.url);
+    }
+    return { ok: true };
+  }
+
   const width = 520;
   const height = 640;
   const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));

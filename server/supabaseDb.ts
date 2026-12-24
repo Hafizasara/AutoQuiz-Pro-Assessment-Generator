@@ -58,7 +58,14 @@ function sanitizeDbError(err: unknown): string {
   return err.message
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[redacted]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/sb_secret_[A-Za-z0-9_-]+/g, 'sb_secret_[redacted]')
     .slice(0, 240);
+}
+
+function assertRestOk(table: string, op: string, error: { message?: string; code?: string } | null | undefined): void {
+  if (error) {
+    throw new Error(`${table}.${op}: ${error.code ? `${error.code} ` : ''}${error.message || 'Supabase REST error'}`);
+  }
 }
 
 export function getSupabaseUrl(): string {
@@ -1046,10 +1053,12 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
         }
       }
       if (withPwRows.length > 0) {
-        await admin.from('user_profiles').upsert(withPwRows, { onConflict: 'email' });
+        const { error } = await admin.from('user_profiles').upsert(withPwRows, { onConflict: 'email' });
+        assertRestOk('user_profiles', 'upsert(withPw)', error);
       }
       if (withoutPwRows.length > 0) {
-        await admin.from('user_profiles').upsert(withoutPwRows, { onConflict: 'email' });
+        const { error } = await admin.from('user_profiles').upsert(withoutPwRows, { onConflict: 'email' });
+        assertRestOk('user_profiles', 'upsert(withoutPw)', error);
       }
       if (snapshot.invitations.length > 0) {
         const invRows = snapshot.invitations
@@ -1068,7 +1077,8 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           }))
           .filter((r) => r.id && r.code_hash && r.email);
         if (invRows.length > 0) {
-          await admin.from('invitations').upsert(invRows, { onConflict: 'id' });
+          const { error } = await admin.from('invitations').upsert(invRows, { onConflict: 'id' });
+          assertRestOk('invitations', 'upsert', error);
         }
       }
       if (snapshot.adminActivations.length > 0) {
@@ -1087,7 +1097,8 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           }))
           .filter((r) => Boolean(r.email));
         if (admRows.length > 0) {
-          await admin.from('admin_activations').upsert(admRows, { onConflict: 'email' });
+          const { error } = await admin.from('admin_activations').upsert(admRows, { onConflict: 'email' });
+          assertRestOk('admin_activations', 'upsert', error);
         }
       }
       if (snapshot.studentActivations.length > 0) {
@@ -1106,7 +1117,8 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           }))
           .filter((r) => Boolean(r.email));
         if (stuRows.length > 0) {
-          await admin.from('student_activations').upsert(stuRows, { onConflict: 'email' });
+          const { error } = await admin.from('student_activations').upsert(stuRows, { onConflict: 'email' });
+          assertRestOk('student_activations', 'upsert', error);
         }
       }
       const usedHashRows = [
@@ -1122,7 +1134,10 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           .map((h) => ({ hash_type: 'stripe_webhook_event', hash_value: h })),
       ];
       if (usedHashRows.length > 0) {
-        await admin.from('used_hashes').upsert(usedHashRows, { onConflict: 'hash_type,hash_value', ignoreDuplicates: true });
+        const { error } = await admin
+          .from('used_hashes')
+          .upsert(usedHashRows, { onConflict: 'hash_type,hash_value', ignoreDuplicates: true });
+        assertRestOk('used_hashes', 'upsert', error);
       }
       if (snapshot.tenantPlans.length > 0) {
         const planRows = snapshot.tenantPlans.map(([uniId, plan]) => ({
@@ -1130,7 +1145,8 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           payload: plan,
           updated_at: new Date().toISOString(),
         }));
-        await admin.from('tenant_plans').upsert(planRows, { onConflict: 'university_id' });
+        const { error } = await admin.from('tenant_plans').upsert(planRows, { onConflict: 'university_id' });
+        assertRestOk('tenant_plans', 'upsert', error);
       }
       if (snapshot.tenantRoleAiLimits.length > 0) {
         const roleLimitRows = snapshot.tenantRoleAiLimits.map(([uniId, limits]) => ({
@@ -1139,7 +1155,10 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           faculty_daily_ai_limit: Number(limits.facultyDailyAiLimit || 60),
           updated_at: new Date().toISOString(),
         }));
-        await admin.from('tenant_role_ai_limits').upsert(roleLimitRows, { onConflict: 'university_id' });
+        const { error } = await admin
+          .from('tenant_role_ai_limits')
+          .upsert(roleLimitRows, { onConflict: 'university_id' });
+        assertRestOk('tenant_role_ai_limits', 'upsert', error);
       }
       if (snapshot.tenantUserAiLimitOverrides.length > 0) {
         const overrideRows = snapshot.tenantUserAiLimitOverrides.map(([key, ov]) => ({
@@ -1149,7 +1168,10 @@ export async function saveAuthSnapshotToDb(snapshot: PersistedAuthSnapshot): Pro
           daily_limit: Number(ov.limit),
           updated_at: new Date().toISOString(),
         }));
-        await admin.from('tenant_user_ai_limit_overrides').upsert(overrideRows, { onConflict: 'override_key' });
+        const { error } = await admin
+          .from('tenant_user_ai_limit_overrides')
+          .upsert(overrideRows, { onConflict: 'override_key' });
+        assertRestOk('tenant_user_ai_limit_overrides', 'upsert', error);
       }
       return true;
     } catch (err) {
@@ -1330,10 +1352,12 @@ export async function saveDevicesSnapshotToDb(snapshot: PersistedDevicesSnapshot
         }
       }
       if (rows.length > 0) {
-        await admin.from('device_sessions').upsert(rows, { onConflict: 'email,device_id' });
+        const { error } = await admin.from('device_sessions').upsert(rows, { onConflict: 'email,device_id' });
+        assertRestOk('device_sessions', 'upsert', error);
       }
       return true;
-    } catch {
+    } catch (err) {
+      console.error('[supabaseDb] saveDevicesSnapshotToDb (rest):', sanitizeDbError(err));
       return false;
     }
   }
@@ -1616,15 +1640,173 @@ export async function saveWorkspaceToDb(workspaceData: Record<string, unknown>):
   const admin = getSupabaseAdminClient();
   if (admin) {
     try {
-      await admin.from('app_workspace_state').upsert(
+      const nowIso = new Date().toISOString();
+      const { error: wsErr } = await admin.from('app_workspace_state').upsert(
         {
           id: 'primary',
           version,
           data: workspaceData,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
         },
         { onConflict: 'id' }
       );
+      assertRestOk('app_workspace_state', 'upsert', wsErr);
+
+      // Keep normalized relational tables synced in supabase_rest mode too
+      const uniRows = universities
+        .map((u) => {
+          const id = String(u.id || '').trim();
+          const name = String(u.name || '').trim();
+          const code = String(u.code || '').trim();
+          if (!id || !name || !code) return null;
+          return {
+            id,
+            name,
+            code,
+            official_email: String(u.officialEmail || ''),
+            website: String(u.website || ''),
+            location: String(u.location || ''),
+            logo_text: String(u.logoText || code),
+            status: u.status === 'suspended' ? 'suspended' : u.status === 'pending' ? 'pending' : 'active',
+            suspension_reason: u.suspensionReason ? String(u.suspensionReason) : null,
+            subscription_tier: String(u.subscriptionTier || 'plan_all_inclusive'),
+            subscription_status: String(u.subscriptionStatus || 'active'),
+            custom_plan_config: u.customPlanConfig ?? null,
+            start_date: u.startDate ? String(u.startDate) : null,
+            end_date: u.endDate ? String(u.endDate) : null,
+            active_admin_count: Number(u.activeAdminCount || 0),
+            ai_daily_quota: Number(u.aiDailyQuota || 1000),
+            ai_requests_today: Number(u.aiRequestsToday || 0),
+            student_daily_ai_limit: typeof u.studentDailyAiLimit === 'number' ? u.studentDailyAiLimit : null,
+            faculty_daily_ai_limit: typeof u.facultyDailyAiLimit === 'number' ? u.facultyDailyAiLimit : null,
+            grade_scale: Array.isArray(u.gradeScale) ? u.gradeScale : null,
+            grade_scale_file_name: u.gradeScaleFileName ? String(u.gradeScaleFileName) : null,
+            grade_scale_updated_at: u.gradeScaleUpdatedAt ? String(u.gradeScaleUpdatedAt) : null,
+            updated_at: nowIso,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (uniRows.length > 0) {
+        const { error } = await admin.from('universities').upsert(uniRows, { onConflict: 'id' });
+        assertRestOk('universities', 'upsert', error);
+      }
+
+      const deptRows = departments
+        .map((d) => {
+          const id = String(d.id || '').trim();
+          const uniId = String(d.universityId || '').trim();
+          if (!id || !uniId) return null;
+          return { id, university_id: uniId, name: String(d.name || ''), code: String(d.code || ''), payload: d, updated_at: nowIso };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (deptRows.length > 0) {
+        const { error } = await admin.from('departments').upsert(deptRows, { onConflict: 'id' });
+        assertRestOk('departments', 'upsert', error);
+      }
+
+      const courseRows = courses
+        .map((c) => {
+          const id = String(c.id || '').trim();
+          const uniId = String(c.universityId || '').trim();
+          if (!id || !uniId) return null;
+          return {
+            id,
+            university_id: uniId,
+            department_id: c.departmentId ? String(c.departmentId) : null,
+            code: String(c.code || ''),
+            title: String(c.title || ''),
+            teacher_uid: c.teacherUid ? String(c.teacherUid) : null,
+            payload: c,
+            updated_at: nowIso,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (courseRows.length > 0) {
+        const { error } = await admin.from('courses').upsert(courseRows, { onConflict: 'id' });
+        assertRestOk('courses', 'upsert', error);
+      }
+
+      const appRows = applications
+        .map((app) => {
+          const id = String(app.id || '').trim();
+          if (!id) return null;
+          return {
+            id,
+            university_name: String(app.universityName || ''),
+            official_email: String(app.officialEmail || ''),
+            status: String(app.status || 'Pending'),
+            payload: app,
+            updated_at: nowIso,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (appRows.length > 0) {
+        const { error } = await admin.from('university_applications').upsert(appRows, { onConflict: 'id' });
+        assertRestOk('university_applications', 'upsert', error);
+      }
+
+      const intakeRows = intakes
+        .map((intake) => {
+          const id = String(intake.id || '').trim();
+          const uniId = String(intake.universityId || '').trim();
+          if (!id || !uniId) return null;
+          return {
+            id,
+            university_id: uniId,
+            email: String(intake.email || ''),
+            role_requested: String(intake.roleRequested || 'student'),
+            status: String(intake.status || 'pending'),
+            payload: intake,
+            updated_at: nowIso,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (intakeRows.length > 0) {
+        const { error } = await admin.from('applicant_intakes').upsert(intakeRows, { onConflict: 'id' });
+        assertRestOk('applicant_intakes', 'upsert', error);
+      }
+
+      const billingRows = billing
+        .map((tx) => {
+          const id = String(tx.id || '').trim();
+          const uniId = String(tx.universityId || '').trim();
+          if (!id || !uniId) return null;
+          return {
+            id,
+            university_id: uniId,
+            invoice_number: String(tx.invoiceNumber || ''),
+            status: String(tx.status || 'pending'),
+            amount: Number(tx.amount || 0),
+            currency: String(tx.currency || 'USD'),
+            payload: tx,
+            updated_at: nowIso,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (billingRows.length > 0) {
+        const { error } = await admin.from('billing_transactions').upsert(billingRows, { onConflict: 'id' });
+        assertRestOk('billing_transactions', 'upsert', error);
+      }
+
+      const auditRows = auditLogs
+        .slice(0, 200)
+        .map((log) => {
+          const id = String(log.id || '').trim();
+          if (!id) return null;
+          return {
+            id,
+            university_id: String(log.universityId || 'platform').trim(),
+            actor_email: String(log.actorEmail || ''),
+            action: String(log.action || ''),
+            payload: log,
+          };
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (auditRows.length > 0) {
+        const { error } = await admin.from('audit_logs').upsert(auditRows, { onConflict: 'id', ignoreDuplicates: true });
+        assertRestOk('audit_logs', 'upsert', error);
+      }
+
       return true;
     } catch (err) {
       console.error('[supabaseDb] saveWorkspaceToDb (rest):', sanitizeDbError(err));
@@ -1679,7 +1861,7 @@ export async function resetAllDbTables(preservedSuperAdminEmail: string): Promis
   const admin = getSupabaseAdminClient();
   if (admin) {
     try {
-      await Promise.all([
+      const results = await Promise.all([
         admin.from('user_profiles').delete().neq('email', cleanSuper),
         admin.from('universities').delete().neq('id', ''),
         admin.from('invitations').delete().neq('id', ''),
@@ -1699,8 +1881,18 @@ export async function resetAllDbTables(preservedSuperAdminEmail: string): Promis
         admin.from('audit_logs').delete().neq('id', ''),
         admin.from('app_workspace_state').delete().eq('id', 'primary'),
       ]);
+      const tableNames = [
+        'user_profiles', 'universities', 'invitations', 'admin_activations', 'student_activations',
+        'used_hashes', 'tenant_plans', 'tenant_role_ai_limits', 'tenant_user_ai_limit_overrides',
+        'device_sessions', 'pending_signout_confirms', 'departments', 'courses',
+        'university_applications', 'applicant_intakes', 'billing_transactions', 'audit_logs', 'app_workspace_state',
+      ];
+      for (let i = 0; i < results.length; i++) {
+        assertRestOk(tableNames[i], 'delete', results[i].error);
+      }
       return true;
-    } catch {
+    } catch (err) {
+      console.error('[supabaseDb] resetAllDbTables (rest):', sanitizeDbError(err));
       return false;
     }
   }

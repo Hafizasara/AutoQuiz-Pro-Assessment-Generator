@@ -56,6 +56,8 @@ export function redactSensitiveText(input: string): string {
     .replace(/[\r\n\u0000]+/g, ' ')
     .replace(/AIza[0-9A-Za-z\-_]{10,}/g, '[REDACTED_API_KEY]')
     .replace(/sk_(?:live|test)_[0-9A-Za-z]{8,}/g, '[REDACTED_STRIPE_KEY]')
+    .replace(/whsec_[0-9A-Za-z_-]{8,}/g, '[REDACTED_WEBHOOK_SECRET]')
+    .replace(/sb_secret_[0-9A-Za-z_-]{8,}/g, '[REDACTED_SUPABASE_SECRET]')
     .replace(/ghp_[0-9A-Za-z]{8,}/g, '[REDACTED_TOKEN]')
     .replace(/((?:password|secret|token|authorization|apikey)\s*[:=]\s*)[^\s,;]+/gi, '$1[REDACTED]')
     .trim()

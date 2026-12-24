@@ -48,12 +48,9 @@ function generateDeviceId(): string {
   const bytes = new Uint8Array(8);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+    return `dev_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
   }
-  return `dev_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  return `dev_${Date.now().toString(36)}_${typeof performance !== 'undefined' ? Math.floor(performance.now() * 1000).toString(36) : '0'}`;
 }
 
 export function getOrCreateDeviceId(): string {

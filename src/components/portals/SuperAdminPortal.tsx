@@ -1865,13 +1865,247 @@ export function SuperAdminPortal({
 
   // 4. SUBSCRIPTIONS & PLANS + REAL PAYMENT BILLING
   if (activeTab === 'subscriptions') {
+    const paidTxs = billing.filter((tx) => tx.status === 'paid' || tx.status === 'succeeded');
+    const pendingTxs = billing.filter((tx) => tx.status === 'pending');
+    const totalCollected = paidTxs.reduce((sum, tx) => sum + tx.amount, 0);
+    const activeSubs = universities.filter((u) => u.subscriptionStatus === 'active').length;
+    const planCatalogList = Object.values(PLAN_CATALOG);
+
     return (
       <div className="space-y-6">
         <div>
-          <h1 className="text-2xl font-bold text-[#0F172A] dark:text-slate-100">Subscriptions, Entitlements &amp; Billing</h1>
+          <h1 className="text-2xl font-bold text-[#0F172A] dark:text-slate-100">Subscriptions, Plans &amp; Billing</h1>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
-            Manage the three paid subscription tiers, process gateway checkouts, and monitor expiry alerts.
+            Create custom institutional plans, manage tenant entitlements, process Stripe checkouts, and monitor invoices.
           </p>
+        </div>
+
+        {/* Billing KPI Summary */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Total Revenue (Paid)</div>
+            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#0F172A] dark:text-slate-100">
+              ${totalCollected.toLocaleString()}
+            </div>
+            <div className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+              {paidTxs.length} paid invoice{paidTxs.length === 1 ? '' : 's'}
+            </div>
+          </div>
+          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Active Subscriptions</div>
+            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#0F172A] dark:text-slate-100">
+              {activeSubs} / {universities.length}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">Tenant institutions</div>
+          </div>
+          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Pending Invoices</div>
+            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-400">
+              {pendingTxs.length}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">Awaiting settlement</div>
+          </div>
+          <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">Available Plan Tiers</div>
+            <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#4F46E5] dark:text-indigo-400">
+              {planCatalogList.length}
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">3 standard + Custom</div>
+          </div>
+        </div>
+
+        {/* Plan Catalog Overview */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {planCatalogList.map((p) => (
+            <div
+              key={p.id}
+              className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#0F172A] dark:text-slate-100">{p.name}</span>
+                  {p.isCustom && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-[#4F46E5] dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/70">
+                      Custom
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-baseline gap-1">
+                  <span className="text-xl font-bold font-mono text-[#0F172A] dark:text-slate-100">
+                    ${p.priceAmount.toLocaleString()}
+                  </span>
+                  <span className="text-[11px] text-[#64748B] dark:text-slate-400">{p.cadenceLabel}</span>
+                </div>
+                <div className="text-[11px] font-mono text-[#475569] dark:text-slate-300">
+                  {p.maxTeachers}T · {p.maxStudents.toLocaleString()}S · {p.dailyAiRunsLimit.toLocaleString()} AI/day
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCheckoutPlanId(p.id);
+                  if (p.id === 'plan_custom') {
+                    setCustomCheckoutAmount(p.priceAmount);
+                  }
+                }}
+                className="w-full py-1.5 text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800/70 rounded-lg cursor-pointer"
+              >
+                Use in Checkout
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Create / Assign Custom Plan Builder */}
+        <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold text-[#0F172A] dark:text-slate-100">Create / Configure Custom Plan</h3>
+              <p className="text-xs text-[#64748B] dark:text-slate-400">
+                Build a tailored plan with custom pricing, seats, AI quotas, and module access for a university tenant.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[#475569] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700">
+              plan_custom
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+            <div className="lg:col-span-2">
+              <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">University Tenant</label>
+              <select
+                value={checkoutUniId}
+                onChange={(e) => setCheckoutUniId(e.target.value)}
+                className="w-full h-9 px-2.5 border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+              >
+                {universities.length === 0 && <option value="">No universities yet</option>}
+                {universities.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">Price (USD)</label>
+              <input
+                type="number"
+                min={1}
+                max={500000}
+                value={customConfigForm.priceAmount}
+                onChange={(e) =>
+                  setCustomConfigForm((p) => ({ ...p, priceAmount: Math.max(1, Number(e.target.value) || 1) }))
+                }
+                className="w-full h-9 px-2.5 font-mono border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">Cadence</label>
+              <select
+                value={customConfigForm.cadenceLabel}
+                onChange={(e) => setCustomConfigForm((p) => ({ ...p, cadenceLabel: e.target.value }))}
+                className="w-full h-9 px-2.5 border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+              >
+                <option value="per month">per month</option>
+                <option value="per semester">per semester</option>
+                <option value="per year">per year</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">Max Faculty</label>
+              <input
+                type="number"
+                min={1}
+                value={customConfigForm.maxTeachers}
+                onChange={(e) =>
+                  setCustomConfigForm((p) => ({ ...p, maxTeachers: Math.max(1, Number(e.target.value) || 1) }))
+                }
+                className="w-full h-9 px-2.5 font-mono border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">Max Students</label>
+              <input
+                type="number"
+                min={1}
+                value={customConfigForm.maxStudents}
+                onChange={(e) =>
+                  setCustomConfigForm((p) => ({ ...p, maxStudents: Math.max(1, Number(e.target.value) || 1) }))
+                }
+                className="w-full h-9 px-2.5 font-mono border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              <div>
+                <label className="block font-semibold text-[#0F172A] dark:text-slate-100 mb-1">Daily AI Runs</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={customConfigForm.dailyAiRunsLimit}
+                  onChange={(e) =>
+                    setCustomConfigForm((p) => ({ ...p, dailyAiRunsLimit: Math.max(0, Number(e.target.value) || 0) }))
+                  }
+                  className="w-36 h-9 px-2.5 font-mono border border-[#E2E8F0] dark:border-slate-800 rounded-lg bg-white dark:bg-slate-900"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 pt-5 cursor-pointer text-[#0F172A] dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={customConfigForm.includesStudyHub}
+                  onChange={(e) => setCustomConfigForm((p) => ({ ...p, includesStudyHub: e.target.checked }))}
+                  className="rounded border-slate-300 text-[#4F46E5]"
+                />
+                <span>Include Study Hub</span>
+              </label>
+              <label className="inline-flex items-center gap-2 pt-5 cursor-pointer text-[#0F172A] dark:text-slate-100">
+                <input
+                  type="checkbox"
+                  checked={customConfigForm.includesTeacherAISuite}
+                  onChange={(e) => setCustomConfigForm((p) => ({ ...p, includesTeacherAISuite: e.target.checked }))}
+                  className="rounded border-slate-300 text-[#4F46E5]"
+                />
+                <span>Include Teacher AI Suite</span>
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!checkoutUniId}
+                onClick={() => {
+                  if (!checkoutUniId) return;
+                  onChangeUniversityPlan(
+                    checkoutUniId,
+                    'plan_custom',
+                    'CUSTOM_ENTERPRISE_CONFIGURED',
+                    customConfigForm
+                  );
+                  setCheckoutPlanId('plan_custom');
+                  setCustomCheckoutAmount(customConfigForm.priceAmount);
+                  setCheckoutMessage(
+                    `Custom Enterprise plan ($${customConfigForm.priceAmount.toLocaleString()} ${customConfigForm.cadenceLabel}) saved and assigned.`
+                  );
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                Save &amp; Assign Plan
+              </button>
+              <button
+                type="button"
+                disabled={!checkoutUniId}
+                onClick={() => {
+                  setCheckoutPlanId('plan_custom');
+                  setCustomCheckoutAmount(customConfigForm.priceAmount);
+                  setCheckoutMessage(
+                    `Loaded $${customConfigForm.priceAmount.toLocaleString()} custom amount into the Stripe Checkout panel below.`
+                  );
+                }}
+                className="px-4 py-2 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800/70 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                Load into Billing
+              </button>
+            </div>
+          </div>
         </div>
 
         {expiringUnis.length > 0 && (
@@ -2242,31 +2476,39 @@ export function SuperAdminPortal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
-                {billing.map((tx) => (
-                  <tr key={tx.id}>
-                    <td className="py-3 px-4 font-mono font-semibold text-[#0F172A] dark:text-slate-100">{tx.invoiceNumber}</td>
-                    <td className="py-3 px-4 text-[#0F172A] dark:text-slate-100">{tx.universityName}</td>
-                    <td className="py-3 px-4 text-[#64748B] dark:text-slate-400">{PLAN_CATALOG[tx.planId].name}</td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-[#0F172A] dark:text-slate-100">
-                      {tx.amount.toLocaleString()} {tx.currency}
+                {billing.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 px-4 text-center text-xs text-[#64748B] dark:text-slate-400">
+                      No invoices recorded yet. Create a Stripe Checkout session above to generate your first billing record.
                     </td>
-                    <td
-                      className={`py-3 px-4 font-semibold ${
-                        tx.status === 'paid' || tx.status === 'succeeded'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : tx.status === 'pending'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-red-600 dark:text-red-400'
-                      }`}
-                    >
-                      {tx.status}
-                    </td>
-                    <td className="py-3 px-4 text-[11px] font-mono text-[#64748B] dark:text-slate-400">
-                      {tx.webhookEventId || tx.note || tx.paymentProvider}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[#64748B] dark:text-slate-400">{tx.createdAt}</td>
                   </tr>
-                ))}
+                ) : (
+                  billing.map((tx) => (
+                    <tr key={tx.id}>
+                      <td className="py-3 px-4 font-mono font-semibold text-[#0F172A] dark:text-slate-100">{tx.invoiceNumber}</td>
+                      <td className="py-3 px-4 text-[#0F172A] dark:text-slate-100">{tx.universityName}</td>
+                      <td className="py-3 px-4 text-[#64748B] dark:text-slate-400">{PLAN_CATALOG[tx.planId].name}</td>
+                      <td className="py-3 px-4 font-mono tabular-nums text-right font-semibold text-[#0F172A] dark:text-slate-100">
+                        {tx.amount.toLocaleString()} {tx.currency}
+                      </td>
+                      <td
+                        className={`py-3 px-4 font-semibold ${
+                          tx.status === 'paid' || tx.status === 'succeeded'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : tx.status === 'pending'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {tx.status}
+                      </td>
+                      <td className="py-3 px-4 text-[11px] font-mono text-[#64748B] dark:text-slate-400">
+                        {tx.webhookEventId || tx.note || tx.paymentProvider}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[#64748B] dark:text-slate-400">{tx.createdAt}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
