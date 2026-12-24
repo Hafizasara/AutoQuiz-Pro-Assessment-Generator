@@ -175,10 +175,6 @@ export async function getSupabaseClient(): Promise<SupabaseClient | null> {
   return initPromise;
 }
 
-export function getCurrentSupabaseUser(): SupabaseAuthUser | null {
-  return currentUserCache;
-}
-
 export async function getCurrentSupabaseAccessToken(): Promise<string | null> {
   if (currentSessionCache?.access_token) {
     return currentSessionCache.access_token;

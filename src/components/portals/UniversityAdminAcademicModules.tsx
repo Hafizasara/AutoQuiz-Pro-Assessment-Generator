@@ -2957,7 +2957,7 @@ export function UniversityAdminAcademicModules({
           </div>
         </div>
 
-        {/* 5 Structured Top Number Summary Cards matching image_a2bf4494.png */}
+        {/* 5 Structured Top Number Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-4 shadow-2xs">
             <div className="flex items-start justify-between gap-2">
@@ -3131,7 +3131,7 @@ export function UniversityAdminAcademicModules({
           </div>
         </div>
 
-        {/* Themed Official Report Modal matching WhatsApp_Image_2026-12-17_at_11.56.50_AM_b30fce7c.jpeg */}
+        {/* Themed Official Report Modal */}
         {pdfReportOpen && (
           <div
             onClick={(e) => {

@@ -24,13 +24,3 @@ export function clearAllAutoQuizLocalStorage(): number {
   }
   return removed;
 }
-
-export interface FirestoreResetResult {
-  deletedDocs: number;
-  errors: string[];
-}
-
-export async function deleteAllFirestoreDataForSuperAdmin(): Promise<FirestoreResetResult> {
-  // All persistent data now lives in Supabase PostgreSQL and is cleared by POST /api/super-admin/reset-all-data.
-  return { deletedDocs: 0, errors: [] };
-}

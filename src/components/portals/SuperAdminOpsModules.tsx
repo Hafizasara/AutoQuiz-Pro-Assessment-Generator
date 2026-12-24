@@ -46,7 +46,6 @@ import { getAuthHeaders } from '../../utils/authHeader';
 import { formatUtcToLocal } from '../../utils/localTime';
 import {
   clearAllAutoQuizLocalStorage,
-  deleteAllFirestoreDataForSuperAdmin,
   FRESH_START_MIGRATION_KEY,
 } from '../../utils/freshStartReset';
 
@@ -207,17 +206,13 @@ export function SuperAdminOpsModules({
       if (!res.ok) {
         throw new Error(data.error || 'Server reset failed.');
       }
-      const fsResult = await deleteAllFirestoreDataForSuperAdmin();
       clearAllAutoQuizLocalStorage();
       try {
         localStorage.setItem(FRESH_START_MIGRATION_KEY, '1');
       } catch {
         // ignore storage errors
       }
-      const detail =
-        fsResult.errors.length > 0
-          ? `Server & local data wiped (Supabase PostgreSQL cleared, ${fsResult.errors.length} client key(s) skipped).`
-          : `All previous institutional data removed from Supabase PostgreSQL and this browser. Reloading fresh workspace…`;
+      const detail = `All previous institutional data removed from Supabase PostgreSQL and this browser. Reloading fresh workspace…`;
       setResetFeedback({ type: 'success', message: detail });
       onShowToast?.(detail, 'success', 'Database Reset Complete');
       setResetConfirmText('');
