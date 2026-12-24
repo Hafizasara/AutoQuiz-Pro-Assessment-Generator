@@ -1,0 +1,754 @@
+import fs from 'fs';
+import path from 'path';
+
+export type WorkspaceRole = 'super_admin' | 'university_admin' | 'teacher' | 'student';
+
+export interface WorkspaceSession {
+  uid: string;
+  email: string;
+  role: WorkspaceRole;
+  universityId: string;
+}
+
+export type AnyRecord = Record<string, unknown>;
+
+export const WORKSPACE_ARRAY_KEYS = [
+  'universities',
+  'uniApplications',
+  'applicantIntakes',
+  'users',
+  'departments',
+  'programs',
+  'courses',
+  'teacherInvitations',
+  'modules',
+  'materials',
+  'questions',
+  'assessments',
+  'attempts',
+  'billing',
+  'auditLogs',
+  'aiLogs',
+  'tickets',
+  'integrations',
+  'emailLogs',
+  'jobs',
+  'exportHistory',
+  'teacherNotifications',
+  'proctoringEvents',
+  'studentNotifications',
+  'reassessmentAuthorizations',
+] as const;
+
+export type WorkspaceArrayKey = (typeof WORKSPACE_ARRAY_KEYS)[number];
+
+export const WORKSPACE_SINGLETON_KEYS = [
+  'aiPolicy',
+  'platformSettings',
+] as const;
+
+export type WorkspaceSingletonKey = (typeof WORKSPACE_SINGLETON_KEYS)[number];
+
+export const WORKSPACE_PREF_KEYS = [
+  'teacherPreferences',
+  'studentPreferences',
+] as const;
+
+export type WorkspacePrefKey = (typeof WORKSPACE_PREF_KEYS)[number];
+
+export interface WorkspaceData {
+  version: number;
+  updatedAt: string;
+  universities: AnyRecord[];
+  uniApplications: AnyRecord[];
+  applicantIntakes: AnyRecord[];
+  users: AnyRecord[];
+  departments: AnyRecord[];
+  programs: AnyRecord[];
+  courses: AnyRecord[];
+  teacherInvitations: AnyRecord[];
+  modules: AnyRecord[];
+  materials: AnyRecord[];
+  questions: AnyRecord[];
+  assessments: AnyRecord[];
+  attempts: AnyRecord[];
+  billing: AnyRecord[];
+  auditLogs: AnyRecord[];
+  aiLogs: AnyRecord[];
+  tickets: AnyRecord[];
+  integrations: AnyRecord[];
+  emailLogs: AnyRecord[];
+  jobs: AnyRecord[];
+  exportHistory: AnyRecord[];
+  teacherNotifications: AnyRecord[];
+  proctoringEvents: AnyRecord[];
+  studentNotifications: AnyRecord[];
+  reassessmentAuthorizations: AnyRecord[];
+  aiPolicy: AnyRecord | null;
+  platformSettings: AnyRecord | null;
+  teacherPreferencesByUser: Record<string, AnyRecord>;
+  studentPreferencesByUser: Record<string, AnyRecord>;
+}
+
+export interface WorkspaceSyncPayload {
+  collections?: Partial<Record<WorkspaceArrayKey, unknown>>;
+  aiPolicy?: unknown;
+  platformSettings?: unknown;
+  teacherPreferences?: unknown;
+  studentPreferences?: unknown;
+  deletedIds?: Partial<Record<WorkspaceArrayKey, unknown>>;
+}
+
+export interface WorkspaceReadResponse {
+  version: number;
+  updatedAt: string;
+  collections: Partial<Record<WorkspaceArrayKey, AnyRecord[]>>;
+  aiPolicy?: AnyRecord | null;
+  platformSettings?: AnyRecord | null;
+  teacherPreferences?: AnyRecord | null;
+  studentPreferences?: AnyRecord | null;
+}
+
+const MAX_ITEMS_PER_COLLECTION = 5000;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const UNI_ADMIN_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
+  'universities',
+  'applicantIntakes',
+  'users',
+  'departments',
+  'programs',
+  'courses',
+  'teacherInvitations',
+  'modules',
+  'materials',
+  'questions',
+  'assessments',
+  'attempts',
+  'billing',
+  'auditLogs',
+  'aiLogs',
+  'tickets',
+  'emailLogs',
+  'jobs',
+  'exportHistory',
+  'teacherNotifications',
+  'proctoringEvents',
+  'studentNotifications',
+  'reassessmentAuthorizations',
+]);
+
+const TEACHER_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
+  'modules',
+  'materials',
+  'questions',
+  'assessments',
+  'attempts',
+  'reassessmentAuthorizations',
+  'exportHistory',
+  'teacherNotifications',
+  'aiLogs',
+  'jobs',
+  'auditLogs',
+  'tickets',
+  'emailLogs',
+  'users',
+  'studentNotifications',
+]);
+
+const STUDENT_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
+  'attempts',
+  'proctoringEvents',
+  'studentNotifications',
+  'aiLogs',
+  'auditLogs',
+  'tickets',
+  'emailLogs',
+  'users',
+]);
+
+const UNI_SCOPED_ARRAYS = new Set<WorkspaceArrayKey>([
+  'applicantIntakes',
+  'users',
+  'departments',
+  'programs',
+  'courses',
+  'teacherInvitations',
+  'modules',
+  'materials',
+  'questions',
+  'assessments',
+  'attempts',
+  'billing',
+  'auditLogs',
+  'aiLogs',
+  'tickets',
+  'exportHistory',
+  'teacherNotifications',
+  'proctoringEvents',
+  'studentNotifications',
+  'reassessmentAuthorizations',
+]);
+
+export function createEmptyWorkspaceData(): WorkspaceData {
+  return {
+    version: 1,
+    updatedAt: new Date(0).toISOString(),
+    universities: [],
+    uniApplications: [],
+    applicantIntakes: [],
+    users: [],
+    departments: [],
+    programs: [],
+    courses: [],
+    teacherInvitations: [],
+    modules: [],
+    materials: [],
+    questions: [],
+    assessments: [],
+    attempts: [],
+    billing: [],
+    auditLogs: [],
+    aiLogs: [],
+    tickets: [],
+    integrations: [],
+    emailLogs: [],
+    jobs: [],
+    exportHistory: [],
+    teacherNotifications: [],
+    proctoringEvents: [],
+    studentNotifications: [],
+    reassessmentAuthorizations: [],
+    aiPolicy: null,
+    platformSettings: null,
+    teacherPreferencesByUser: {},
+    studentPreferencesByUser: {},
+  };
+}
+
+export function getPrimaryIdKey(key: WorkspaceArrayKey): string {
+  return key === 'users' ? 'uid' : 'id';
+}
+
+export function sanitizePlainValue(value: unknown, depth = 0): unknown {
+  if (depth > 10) return null;
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 1000).map((item) => sanitizePlainValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: AnyRecord = {};
+    for (const [k, v] of Object.entries(value as AnyRecord)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      if (v === undefined) continue;
+      out[k] = sanitizePlainValue(v, depth + 1);
+    }
+    return out;
+  }
+  return null;
+}
+
+function asRecord(value: unknown): AnyRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return sanitizePlainValue(value) as AnyRecord;
+}
+
+function norm(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function getRecordId(key: WorkspaceArrayKey, rec: AnyRecord): string {
+  const idField = getPrimaryIdKey(key);
+  const raw = rec[idField] ?? rec.id ?? rec.uid;
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function matchesTenant(rec: AnyRecord, uniId: string): boolean {
+  if (!uniId) return false;
+  return typeof rec.universityId === 'string' && rec.universityId.trim() === uniId;
+}
+
+function sanitizeUserForStudentView(rec: AnyRecord): AnyRecord {
+  return {
+    uid: rec.uid,
+    displayName: rec.displayName,
+    role: rec.role,
+    universityId: rec.universityId,
+    departmentId: rec.departmentId,
+    status: rec.status,
+    assignedCourseIds: rec.assignedCourseIds,
+    createdAt: rec.createdAt,
+  };
+}
+
+function sanitizeUserForApi(rec: AnyRecord): AnyRecord {
+  const { passwordHash: _ph, ...rest } = rec;
+  return rest;
+}
+
+function filterArrayForSession(
+  key: WorkspaceArrayKey,
+  items: AnyRecord[],
+  session: WorkspaceSession,
+  store: WorkspaceData
+): AnyRecord[] {
+  const email = norm(session.email);
+  const uid = session.uid;
+  const uniId = session.universityId;
+
+  if (session.role === 'super_admin') {
+    if (key === 'universities') {
+      return items.map(({ geminiApiKey: _gk, ...rest }) => rest);
+    }
+    if (key === 'users') {
+      return items.map(sanitizeUserForApi);
+    }
+    return items;
+  }
+
+  if (key === 'universities') {
+    return items
+      .filter((u) => getRecordId('universities', u) === uniId)
+      .map(({ geminiApiKey: _gk, ...rest }) => rest);
+  }
+  if (key === 'uniApplications') {
+    return session.role === 'university_admin'
+      ? items.filter((a) => norm(a.officialEmail) === email)
+      : [];
+  }
+  if (key === 'integrations') {
+    return items.map((i) => ({
+      id: i.id,
+      name: i.name,
+      category: i.category,
+      status: i.status,
+      lastChecked: i.lastChecked,
+    }));
+  }
+  if (key === 'jobs') {
+    if (session.role !== 'university_admin' && session.role !== 'teacher') return [];
+    const uniName = norm(store.universities.find((u) => getRecordId('universities', u) === uniId)?.name);
+    return items.filter(
+      (j) => matchesTenant(j, uniId) || (uniName && norm(j.universityName) === uniName)
+    );
+  }
+  if (key === 'emailLogs') {
+    if (session.role === 'university_admin') {
+      const tenantEmails = new Set<string>([email]);
+      for (const u of store.users) {
+        if (matchesTenant(u, uniId) && norm(u.email)) tenantEmails.add(norm(u.email));
+      }
+      for (const inv of store.teacherInvitations) {
+        if (matchesTenant(inv, uniId) && norm(inv.email)) tenantEmails.add(norm(inv.email));
+      }
+      for (const intake of store.applicantIntakes) {
+        if (matchesTenant(intake, uniId) && norm(intake.email)) tenantEmails.add(norm(intake.email));
+      }
+      return items.filter((e) => matchesTenant(e, uniId) || tenantEmails.has(norm(e.recipient)));
+    }
+    return items.filter((e) => norm(e.recipient) === email);
+  }
+
+  if (session.role === 'university_admin') {
+    if (UNI_SCOPED_ARRAYS.has(key)) {
+      if (key === 'auditLogs') {
+        return items.filter((l) => matchesTenant(l, uniId) || norm(l.actorEmail) === email);
+      }
+      if (key === 'tickets') {
+        return items.filter((t) => matchesTenant(t, uniId) || norm(t.submitterEmail) === email);
+      }
+      if (key === 'users') {
+        return items.filter((rec) => matchesTenant(rec, uniId)).map(sanitizeUserForApi);
+      }
+      return items.filter((rec) => matchesTenant(rec, uniId));
+    }
+    return [];
+  }
+
+  if (session.role === 'teacher') {
+    if (key === 'teacherInvitations' || key === 'billing' || key === 'applicantIntakes' || key === 'studentNotifications' || key === 'proctoringEvents') {
+      return key === 'proctoringEvents' ? items.filter((rec) => matchesTenant(rec, uniId)) : [];
+    }
+    if (key === 'tickets') {
+      return items.filter((t) => matchesTenant(t, uniId) && norm(t.submitterEmail) === email);
+    }
+    if (key === 'auditLogs') {
+      return items.filter((l) => matchesTenant(l, uniId) && norm(l.actorEmail) === email);
+    }
+    if (key === 'users') {
+      return items.filter((rec) => matchesTenant(rec, uniId)).map(sanitizeUserForApi);
+    }
+    return items.filter((rec) => matchesTenant(rec, uniId));
+  }
+
+  // student
+  if (key === 'users') {
+    return items
+      .filter((u) => matchesTenant(u, uniId))
+      .map((u) => {
+        if (norm(u.email) === email || u.uid === uid) return sanitizeUserForApi(u);
+        return sanitizeUserForStudentView(u);
+      });
+  }
+  if (key === 'departments' || key === 'programs' || key === 'courses' || key === 'modules') {
+    return items.filter((rec) => matchesTenant(rec, uniId));
+  }
+  if (key === 'materials') {
+    return items.filter((m) => matchesTenant(m, uniId) && m.visibility === 'shared');
+  }
+  if (key === 'assessments') {
+    return items.filter((a) => matchesTenant(a, uniId) && a.status !== 'draft');
+  }
+  if (key === 'questions') {
+    return items.filter((q) => matchesTenant(q, uniId));
+  }
+  if (key === 'attempts' || key === 'proctoringEvents' || key === 'reassessmentAuthorizations') {
+    return items.filter(
+      (rec) => matchesTenant(rec, uniId) && (rec.studentUid === uid || norm(rec.studentEmail) === email)
+    );
+  }
+  if (key === 'studentNotifications') {
+    return items.filter((rec) => matchesTenant(rec, uniId) && (!rec.studentUid || rec.studentUid === uid));
+  }
+  if (key === 'aiLogs') {
+    return items.filter((l) => matchesTenant(l, uniId) && (l.actorUid === uid || norm(l.actorName) === email));
+  }
+  if (key === 'tickets') {
+    return items.filter((t) => matchesTenant(t, uniId) && norm(t.submitterEmail) === email);
+  }
+  return [];
+}
+
+export function buildWorkspaceResponseForSession(
+  store: WorkspaceData,
+  session: WorkspaceSession
+): WorkspaceReadResponse {
+  const collections: Partial<Record<WorkspaceArrayKey, AnyRecord[]>> = {};
+  for (const key of WORKSPACE_ARRAY_KEYS) {
+    collections[key] = filterArrayForSession(key, store[key], session, store);
+  }
+
+  const emailKey = norm(session.email) || session.uid;
+  const response: WorkspaceReadResponse = {
+    version: store.version,
+    updatedAt: store.updatedAt,
+    collections,
+    aiPolicy: store.aiPolicy,
+    platformSettings: store.platformSettings,
+  };
+
+  if (session.role === 'teacher' || session.role === 'super_admin') {
+    response.teacherPreferences = store.teacherPreferencesByUser[emailKey] || null;
+  }
+  if (session.role === 'student' || session.role === 'super_admin') {
+    response.studentPreferences = store.studentPreferencesByUser[emailKey] || null;
+  }
+
+  return response;
+}
+
+function canWriteRecord(
+  key: WorkspaceArrayKey,
+  incoming: AnyRecord,
+  existing: AnyRecord | undefined,
+  session: WorkspaceSession,
+  store?: WorkspaceData
+): boolean {
+  const uniId = session.universityId;
+  const email = norm(session.email);
+  const uid = session.uid;
+
+  if (key === 'users') {
+    delete incoming.passwordHash;
+    if (existing && typeof existing.passwordHash === 'string' && existing.passwordHash) {
+      incoming.passwordHash = existing.passwordHash;
+    }
+    if (existing && norm(existing.role)) {
+      incoming.role = existing.role;
+    }
+    if (!existing && store) {
+      const incomingEmail = norm(incoming.email);
+      if (incomingEmail && store.users.some((u) => norm(u.email) === incomingEmail)) {
+        return false;
+      }
+    }
+  }
+
+  if (key === 'teacherInvitations' && !existing && store && norm(incoming.status) !== 'revoked') {
+    const incomingEmail = norm(incoming.email);
+    if (incomingEmail) {
+      const hasConflictingUser = store.users.some((u) => norm(u.email) === incomingEmail);
+      if (hasConflictingUser) return false;
+    }
+  }
+
+  if (key === 'universities') {
+    delete incoming.geminiApiKey;
+  }
+
+  if (session.role === 'super_admin') return true;
+
+  if (session.role === 'university_admin') {
+    if (!UNI_ADMIN_WRITABLE_ARRAYS.has(key)) return false;
+    if (key === 'universities') {
+      const id = getRecordId(key, incoming);
+      if (id !== uniId) return false;
+      if (existing) {
+        // Prevent tenant admin from self-mutating subscription status/tier to bypass billing
+        incoming.subscriptionTier = existing.subscriptionTier;
+        incoming.subscriptionStatus = existing.subscriptionStatus;
+        incoming.status = existing.status;
+      }
+      return true;
+    }
+    if (key === 'users') {
+      if (norm(incoming.role) === 'super_admin') return false;
+      if (existing && (norm(existing.role) === 'super_admin' || (existing.universityId && existing.universityId !== uniId))) {
+        return false;
+      }
+      return incoming.universityId === uniId;
+    }
+    if (key === 'emailLogs') {
+      if (existing) return false;
+      return !incoming.universityId || matchesTenant(incoming, uniId);
+    }
+    if (key === 'jobs') {
+      const uniName = norm(store?.universities.find((u) => getRecordId('universities', u) === uniId)?.name);
+      return matchesTenant(incoming, uniId) || (Boolean(uniName) && norm(incoming.universityName) === uniName);
+    }
+    if (key === 'auditLogs' && (incoming.universityId === uniId || norm(incoming.actorEmail) === email)) return true;
+    if (existing && existing.universityId && existing.universityId !== uniId) return false;
+    return matchesTenant(incoming, uniId);
+  }
+
+  if (session.role === 'teacher') {
+    if (!TEACHER_WRITABLE_ARRAYS.has(key)) return false;
+    if (key === 'users') {
+      const isSelf = existing && (existing.uid === uid || norm(existing.email) === email);
+      if (!isSelf) return false;
+      incoming.role = existing.role;
+      incoming.status = existing.status;
+      incoming.universityId = existing.universityId;
+      incoming.assignedCourseIds = existing.assignedCourseIds;
+      incoming.allowedDepartmentIds = existing.allowedDepartmentIds;
+      return true;
+    }
+    if (key === 'jobs') {
+      const uniName = norm(store?.universities.find((u) => getRecordId('universities', u) === uniId)?.name);
+      return matchesTenant(incoming, uniId) || (Boolean(uniName) && norm(incoming.universityName) === uniName);
+    }
+    if (key === 'emailLogs') {
+      if (existing) return false;
+      return !incoming.universityId || matchesTenant(incoming, uniId);
+    }
+    if (existing && existing.universityId && existing.universityId !== uniId) return false;
+    return matchesTenant(incoming, uniId);
+  }
+
+  // student
+  if (!STUDENT_WRITABLE_ARRAYS.has(key)) return false;
+  if (key === 'users') {
+    const isSelf = existing && (existing.uid === uid || norm(existing.email) === email);
+    if (!isSelf) return false;
+    incoming.role = existing.role;
+    incoming.status = existing.status;
+    incoming.universityId = existing.universityId;
+    incoming.assignedCourseIds = existing.assignedCourseIds;
+    return true;
+  }
+  if (key === 'attempts' || key === 'proctoringEvents') {
+    if (!matchesTenant(incoming, uniId)) return false;
+    if (existing && existing.studentUid !== uid && norm(existing.studentEmail) !== email) return false;
+    return incoming.studentUid === uid || norm(incoming.studentEmail) === email;
+  }
+  if (key === 'emailLogs') return norm(incoming.recipient) === email;
+  if (key === 'tickets') {
+    return matchesTenant(incoming, uniId) && norm(incoming.submitterEmail) === email;
+  }
+  if (key === 'auditLogs') {
+    return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
+  }
+  return matchesTenant(incoming, uniId);
+}
+
+function canDeleteRecord(
+  key: WorkspaceArrayKey,
+  existing: AnyRecord,
+  session: WorkspaceSession
+): boolean {
+  if (session.role === 'super_admin') return true;
+  const uniId = session.universityId;
+  if (session.role === 'university_admin') {
+    if (!UNI_ADMIN_WRITABLE_ARRAYS.has(key)) return false;
+    if (key === 'universities' || key === 'users' || key === 'auditLogs' || key === 'billing') return false;
+    return matchesTenant(existing, uniId);
+  }
+  if (session.role === 'teacher') {
+    if (!['modules', 'materials', 'questions', 'assessments', 'teacherNotifications'].includes(key)) return false;
+    return matchesTenant(existing, uniId);
+  }
+  if (session.role === 'student') {
+    if (key !== 'studentNotifications') return false;
+    return matchesTenant(existing, uniId);
+  }
+  return false;
+}
+
+export function mergeWorkspaceSync(
+  store: WorkspaceData,
+  payload: WorkspaceSyncPayload,
+  session: WorkspaceSession
+): { changed: boolean; appliedCount: number } {
+  let changed = false;
+  let appliedCount = 0;
+
+  if (payload.collections && typeof payload.collections === 'object' && !Array.isArray(payload.collections)) {
+    const incomingCollections = payload.collections as Record<string, unknown>;
+    for (const key of WORKSPACE_ARRAY_KEYS) {
+      const rawList = incomingCollections[key];
+      if (!Array.isArray(rawList)) continue;
+
+      const currentList = store[key];
+      const byId = new Map<string, AnyRecord>();
+      for (const item of currentList) {
+        const id = getRecordId(key, item);
+        if (id) byId.set(id, item);
+      }
+
+      let colChanged = false;
+      for (const rawItem of rawList.slice(0, MAX_ITEMS_PER_COLLECTION)) {
+        const rec = asRecord(rawItem);
+        if (!rec) continue;
+        const id = getRecordId(key, rec);
+        if (!id || id.length > 160) continue;
+
+        const existing = byId.get(id);
+        if (!canWriteRecord(key, rec, existing, session, store)) continue;
+
+        if (JSON.stringify(existing) !== JSON.stringify(rec)) {
+          byId.set(id, rec);
+          colChanged = true;
+          appliedCount += 1;
+        }
+      }
+
+      if (colChanged) {
+        store[key] = Array.from(byId.values()).slice(0, MAX_ITEMS_PER_COLLECTION);
+        changed = true;
+      }
+    }
+  }
+
+  if (payload.deletedIds && typeof payload.deletedIds === 'object' && !Array.isArray(payload.deletedIds)) {
+    const incomingDeletes = payload.deletedIds as Record<string, unknown>;
+    for (const key of WORKSPACE_ARRAY_KEYS) {
+      const rawIds = incomingDeletes[key];
+      if (!Array.isArray(rawIds) || rawIds.length === 0) continue;
+      const toDelete = new Set(
+        rawIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 160)
+      );
+      if (toDelete.size === 0) continue;
+      const before = store[key].length;
+      store[key] = store[key].filter((rec) => {
+        const id = getRecordId(key, rec);
+        if (!toDelete.has(id)) return true;
+        return !canDeleteRecord(key, rec, session);
+      });
+      if (store[key].length !== before) {
+        changed = true;
+        appliedCount += before - store[key].length;
+      }
+    }
+  }
+
+  if (payload.aiPolicy !== undefined && (session.role === 'super_admin' || session.role === 'university_admin')) {
+    const rec = asRecord(payload.aiPolicy);
+    if (rec) {
+      const next =
+        session.role === 'super_admin'
+          ? rec
+          : { ...(store.aiPolicy || {}), tenantOverrides: rec.tenantOverrides ?? store.aiPolicy?.tenantOverrides };
+      if (JSON.stringify(store.aiPolicy) !== JSON.stringify(next)) {
+        store.aiPolicy = next;
+        changed = true;
+        appliedCount += 1;
+      }
+    }
+  }
+
+  if (payload.platformSettings !== undefined && session.role === 'super_admin') {
+    const rec = asRecord(payload.platformSettings);
+    if (rec && JSON.stringify(store.platformSettings) !== JSON.stringify(rec)) {
+      store.platformSettings = rec;
+      changed = true;
+      appliedCount += 1;
+    }
+  }
+
+  const emailKey = norm(session.email) || session.uid;
+  if (payload.teacherPreferences !== undefined && (session.role === 'teacher' || session.role === 'super_admin')) {
+    const rec = asRecord(payload.teacherPreferences);
+    if (rec && JSON.stringify(store.teacherPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
+      store.teacherPreferencesByUser[emailKey] = rec;
+      changed = true;
+      appliedCount += 1;
+    }
+  }
+
+  if (payload.studentPreferences !== undefined && (session.role === 'student' || session.role === 'super_admin')) {
+    const rec = asRecord(payload.studentPreferences);
+    if (rec && JSON.stringify(store.studentPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
+      store.studentPreferencesByUser[emailKey] = rec;
+      changed = true;
+      appliedCount += 1;
+    }
+  }
+
+  if (changed) {
+    store.version += 1;
+    store.updatedAt = new Date().toISOString();
+  }
+
+  return { changed, appliedCount };
+}
+
+export function loadWorkspaceDataFromFile(filePath: string): WorkspaceData {
+  const base = createEmptyWorkspaceData();
+  try {
+    if (!fs.existsSync(filePath)) return base;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<WorkspaceData>;
+    if (!raw || typeof raw !== 'object') return base;
+    if (typeof raw.version === 'number' && Number.isFinite(raw.version)) base.version = raw.version;
+    if (typeof raw.updatedAt === 'string') base.updatedAt = raw.updatedAt;
+    for (const key of WORKSPACE_ARRAY_KEYS) {
+      if (Array.isArray(raw[key])) {
+        base[key] = raw[key]
+          .map((item) => asRecord(item))
+          .filter((item): item is AnyRecord => item !== null)
+          .slice(0, MAX_ITEMS_PER_COLLECTION);
+      }
+    }
+    base.aiPolicy = asRecord(raw.aiPolicy);
+    base.platformSettings = asRecord(raw.platformSettings);
+    if (raw.teacherPreferencesByUser && typeof raw.teacherPreferencesByUser === 'object') {
+      base.teacherPreferencesByUser = (sanitizePlainValue(raw.teacherPreferencesByUser) || {}) as Record<string, AnyRecord>;
+    }
+    if (raw.studentPreferencesByUser && typeof raw.studentPreferencesByUser === 'object') {
+      base.studentPreferencesByUser = (sanitizePlainValue(raw.studentPreferencesByUser) || {}) as Record<string, AnyRecord>;
+    }
+  } catch {
+    return createEmptyWorkspaceData();
+  }
+  return base;
+}
+
+export function saveWorkspaceDataToFile(filePath: string, data: WorkspaceData): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+  fs.chmodSync(tmpPath, 0o600);
+  fs.renameSync(tmpPath, filePath);
+}
