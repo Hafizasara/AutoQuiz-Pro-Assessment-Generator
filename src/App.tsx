@@ -136,6 +136,12 @@ import {
   syncCourseAssignmentToUsers,
   syncUserCourseAssignments,
 } from './utils/courseAssignmentSync';
+import {
+  propagateCourseCodeEdit,
+  propagateDepartmentNameEdit,
+  propagateUniversityNameEdit,
+  propagateUserProfileEdit,
+} from './utils/entitySync';
 
 const ROLE_DISPLAY_NAMES: Record<UserRole, string> = {
   super_admin: 'Super Admin',
@@ -2644,9 +2650,38 @@ export default function App() {
     }
 
     setUniversities((prev) => prev.map((u) => (u.id === uniId ? { ...u, ...cleanPatch } : u)));
+    const prevBillingSnap = billing;
+    const prevTicketsSnap = tickets;
+    const prevAiLogsSnap = aiLogs;
+    const prevJobsSnap = jobs;
+    const prevAppsSnap = uniApplications;
+    if (prevUni.name !== cleanPatch.name) {
+      const uniProp = propagateUniversityNameEdit({
+        uniId,
+        prevName: prevUni.name,
+        nextName: cleanPatch.name,
+        billing,
+        tickets,
+        aiLogs,
+        jobs,
+        uniApplications,
+      });
+      if (uniProp.changed) {
+        setBilling(uniProp.billing);
+        setTickets(uniProp.tickets);
+        setAiLogs(uniProp.aiLogs);
+        setJobs(uniProp.jobs);
+        setUniApplications(uniProp.uniApplications);
+      }
+    }
     const validation = await validateActionOnServer('update_university_profile', cleanPatch, uniId);
     if (!validation.ok) {
       setUniversities((prev) => prev.map((u) => (u.id === uniId ? prevUni : u)));
+      setBilling(prevBillingSnap);
+      setTickets(prevTicketsSnap);
+      setAiLogs(prevAiLogsSnap);
+      setJobs(prevJobsSnap);
+      setUniApplications(prevAppsSnap);
       return { ok: false, error: validation.error || 'Failed to update university information.' };
     }
 
@@ -4280,7 +4315,19 @@ export default function App() {
               });
             }}
             onUpdateDepartment={(deptId, patch) => {
+              const prevDept = departments.find((d) => d.id === deptId);
               setDepartments((prev) => prev.map((d) => (d.id === deptId ? { ...d, ...patch } : d)));
+              if (prevDept && patch.name && patch.name.trim() !== prevDept.name.trim()) {
+                const deptProp = propagateDepartmentNameEdit({
+                  universityId: activeUniversity.id,
+                  prevName: prevDept.name,
+                  nextName: patch.name,
+                  applicantIntakes,
+                });
+                if (deptProp.changed) {
+                  setApplicantIntakes(deptProp.applicantIntakes);
+                }
+              }
               appendAuditLog(activeUniversity.id, 'university_admin', 'UPDATE_DEPARTMENT', deptId, 'Updated department record.');
             }}
             onImportDepartmentsCsv={(items) => {
@@ -4383,6 +4430,18 @@ export default function App() {
                 setUsers(synced.users);
               } else {
                 setCourses(nextCourses);
+              }
+              if (prevCourse && patch.code && patch.code.trim() !== prevCourse.code.trim()) {
+                const crsProp = propagateCourseCodeEdit({
+                  courseId,
+                  nextCode: patch.code,
+                  aiLogs,
+                  exportHistory,
+                });
+                if (crsProp.changed) {
+                  setAiLogs(crsProp.aiLogs);
+                  setExportHistory(crsProp.exportHistory);
+                }
               }
               if (prevCourse) {
                 const resolvedCode = patch.code || prevCourse.code;
@@ -4866,18 +4925,52 @@ export default function App() {
             onUpdateUser={(uid, patch) => {
               const prevUser = users.find((u) => u.uid === uid);
               const prevCoursesSnapshot = courses;
+              const prevAttemptsSnap = attempts;
+              const prevProctoringSnap = proctoringEvents;
+              const prevReassessSnap = reassessmentAuthorizations;
+              const prevAiLogsSnap = aiLogs;
+              const prevInvitesSnap = teacherInvitations;
+              const prevIntakesSnap = applicantIntakes;
               const synced = syncUserCourseAssignments({
                 users,
                 courses,
                 uid,
                 patch,
               });
+              const propagated = propagateUserProfileEdit({
+                uid,
+                prevUser,
+                nextName: patch.displayName,
+                nextEmail: patch.email,
+                universityId: prevUser?.universityId || activeUniversity.id,
+                courses: synced.courses,
+                attempts,
+                proctoringEvents,
+                reassessmentAuthorizations,
+                aiLogs,
+                teacherInvitations,
+                applicantIntakes,
+              });
               setUsers(synced.users);
-              setCourses(synced.courses);
+              setCourses(propagated.courses);
+              if (propagated.changed) {
+                setAttempts(propagated.attempts);
+                setProctoringEvents(propagated.proctoringEvents);
+                setReassessmentAuthorizations(propagated.reassessmentAuthorizations);
+                setAiLogs(propagated.aiLogs);
+                setTeacherInvitations(propagated.teacherInvitations);
+                setApplicantIntakes(propagated.applicantIntakes);
+              }
               void validateActionOnServer('update_user_profile', patch as Record<string, unknown>, prevUser?.universityId || activeUniversity.id).then((v) => {
                 if (!v.ok && prevUser) {
                   setUsers((prev) => prev.map((u) => (u.uid === uid ? prevUser : u)));
                   setCourses(prevCoursesSnapshot);
+                  setAttempts(prevAttemptsSnap);
+                  setProctoringEvents(prevProctoringSnap);
+                  setReassessmentAuthorizations(prevReassessSnap);
+                  setAiLogs(prevAiLogsSnap);
+                  setTeacherInvitations(prevInvitesSnap);
+                  setApplicantIntakes(prevIntakesSnap);
                   return;
                 }
                 appendAuditLog(
@@ -4887,7 +4980,7 @@ export default function App() {
                   uid,
                   `Updated user profile (${patch.displayName || uid}).`
                 );
-                showToast('User profile updated successfully.', 'success', 'Profile Saved');
+                showToast('User profile updated across all dashboards.', 'success', 'Profile Saved');
               });
             }}
             onUpdateLogoText={(logoText) => {
@@ -4898,12 +4991,41 @@ export default function App() {
             }}
             onUpdateUniversityProfile={(patch) => {
               const prevUni = activeUniversity;
+              const prevBillingSnap = billing;
+              const prevTicketsSnap = tickets;
+              const prevAiLogsSnap = aiLogs;
+              const prevJobsSnap = jobs;
+              const prevAppsSnap = uniApplications;
               setUniversities((prev) =>
                 prev.map((u) => (u.id === activeUniversity.id ? { ...u, ...patch } : u))
               );
+              if (patch.name && patch.name.trim() !== prevUni.name.trim()) {
+                const uniProp = propagateUniversityNameEdit({
+                  uniId: activeUniversity.id,
+                  prevName: prevUni.name,
+                  nextName: patch.name,
+                  billing,
+                  tickets,
+                  aiLogs,
+                  jobs,
+                  uniApplications,
+                });
+                if (uniProp.changed) {
+                  setBilling(uniProp.billing);
+                  setTickets(uniProp.tickets);
+                  setAiLogs(uniProp.aiLogs);
+                  setJobs(uniProp.jobs);
+                  setUniApplications(uniProp.uniApplications);
+                }
+              }
               void validateActionOnServer('update_university_profile', patch as Record<string, unknown>, activeUniversity.id).then((v) => {
                 if (!v.ok) {
                   setUniversities((prev) => prev.map((u) => (u.id === prevUni.id ? prevUni : u)));
+                  setBilling(prevBillingSnap);
+                  setTickets(prevTicketsSnap);
+                  setAiLogs(prevAiLogsSnap);
+                  setJobs(prevJobsSnap);
+                  setUniApplications(prevAppsSnap);
                   return;
                 }
                 // Persisted automatically to Supabase PostgreSQL via workspace sync.

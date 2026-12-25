@@ -85,9 +85,19 @@ export function hydrateActivatedAccountsFromWorkspace(params: {
       if (!existing.uid && uid) existing.uid = uid;
       if (!existing.passwordHash && storedPwHash) existing.passwordHash = storedPwHash;
       hydratedEmails.push(cleanEmail);
-    } else if (existing.status !== wsStatus && existing.activationStatus === 'active') {
-      existing.status = wsStatus;
-      syncedStatusEmails.push(cleanEmail);
+    } else if (existing.activationStatus === 'active') {
+      let updated = false;
+      if (existing.status !== wsStatus) {
+        existing.status = wsStatus;
+        updated = true;
+      }
+      if (typeof wu.displayName === 'string' && wu.displayName.trim() && existing.displayName !== displayName) {
+        existing.displayName = displayName;
+        updated = true;
+      }
+      if (updated) {
+        syncedStatusEmails.push(cleanEmail);
+      }
     }
   }
 

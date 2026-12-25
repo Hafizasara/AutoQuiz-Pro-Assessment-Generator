@@ -596,6 +596,177 @@ function canDeleteRecord(
   return false;
 }
 
+function propagateDenormalizedEdits(
+  store: WorkspaceData,
+  key: WorkspaceArrayKey,
+  prev: AnyRecord | undefined,
+  next: AnyRecord
+): boolean {
+  if (!prev) return false;
+  let propagated = false;
+  const id = getRecordId(key, next);
+  if (!id) return false;
+
+  if (key === 'users') {
+    const prevName = typeof prev.displayName === 'string' ? prev.displayName.trim() : '';
+    const nextName = typeof next.displayName === 'string' ? next.displayName.trim() : '';
+    const prevEmail = norm(prev.email);
+    const nextEmailRaw = typeof next.email === 'string' ? next.email.trim() : '';
+    const nextEmailNorm = norm(nextEmailRaw);
+    const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
+    const nameChanged = Boolean(nextName) && nextName !== prevName;
+    const emailChanged = Boolean(nextEmailNorm) && nextEmailNorm !== prevEmail;
+
+    if (nameChanged || emailChanged) {
+      if (nameChanged) {
+        for (const c of store.courses) {
+          if (c.teacherUid === id && c.teacherName !== nextName) {
+            c.teacherName = nextName;
+            propagated = true;
+          }
+        }
+      }
+      for (const a of store.attempts) {
+        const matchesUser =
+          a.studentUid === id ||
+          (Boolean(prevEmail) && matchesTenant(a, uniId) && norm(a.studentEmail) === prevEmail);
+        if (!matchesUser) continue;
+        if (nameChanged && a.studentName !== nextName) {
+          a.studentName = nextName;
+          propagated = true;
+        }
+        if (emailChanged && a.studentEmail !== nextEmailRaw) {
+          a.studentEmail = nextEmailRaw;
+          propagated = true;
+        }
+      }
+      if (nameChanged) {
+        for (const evt of store.proctoringEvents) {
+          if (evt.studentUid === id && evt.studentName !== nextName) {
+            evt.studentName = nextName;
+            propagated = true;
+          }
+        }
+        for (const r of store.reassessmentAuthorizations) {
+          if (r.studentUid === id && r.studentName !== nextName) {
+            r.studentName = nextName;
+            propagated = true;
+          }
+          if (r.authorizedByUid === id && r.authorizedByName !== nextName) {
+            r.authorizedByName = nextName;
+            propagated = true;
+          }
+        }
+        for (const log of store.aiLogs) {
+          if (log.teacherUid === id && log.teacherName !== nextName) {
+            log.teacherName = nextName;
+            propagated = true;
+          }
+          if (log.actorUid === id && log.actorName !== nextName) {
+            log.actorName = nextName;
+            propagated = true;
+          }
+        }
+      }
+      for (const inv of store.teacherInvitations) {
+        const matchesInv =
+          inv.teacherUid === id ||
+          (Boolean(prevEmail) && matchesTenant(inv, uniId) && norm(inv.email) === prevEmail);
+        if (!matchesInv) continue;
+        if (nameChanged && inv.teacherName !== nextName) {
+          inv.teacherName = nextName;
+          propagated = true;
+        }
+        if (emailChanged && inv.email !== nextEmailRaw) {
+          inv.email = nextEmailRaw;
+          propagated = true;
+        }
+      }
+      for (const intake of store.applicantIntakes) {
+        const matchesIntake =
+          Boolean(prevEmail) && matchesTenant(intake, uniId) && norm(intake.email) === prevEmail;
+        if (!matchesIntake) continue;
+        if (nameChanged && intake.fullName !== nextName) {
+          intake.fullName = nextName;
+          propagated = true;
+        }
+        if (emailChanged && intake.email !== nextEmailRaw) {
+          intake.email = nextEmailRaw;
+          propagated = true;
+        }
+      }
+    }
+  } else if (key === 'universities') {
+    const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
+    const nextName = typeof next.name === 'string' ? next.name.trim() : '';
+    if (nextName && nextName !== prevName) {
+      for (const tx of store.billing) {
+        if (tx.universityId === id && tx.universityName !== nextName) {
+          tx.universityName = nextName;
+          propagated = true;
+        }
+      }
+      for (const t of store.tickets) {
+        if (t.universityId === id && t.universityName !== nextName) {
+          t.universityName = nextName;
+          propagated = true;
+        }
+      }
+      for (const log of store.aiLogs) {
+        if (log.universityId === id && norm(log.universityName) === norm(prevName) && log.universityName !== nextName) {
+          log.universityName = nextName;
+          propagated = true;
+        }
+      }
+      if (prevName) {
+        for (const job of store.jobs) {
+          if (norm(job.universityName) === norm(prevName) && job.universityName !== nextName) {
+            job.universityName = nextName;
+            propagated = true;
+          }
+        }
+        for (const app of store.uniApplications) {
+          if (norm(app.universityName) === norm(prevName) && app.universityName !== nextName) {
+            app.universityName = nextName;
+            propagated = true;
+          }
+        }
+      }
+    }
+  } else if (key === 'courses') {
+    const prevCode = typeof prev.code === 'string' ? prev.code.trim() : '';
+    const nextCode = typeof next.code === 'string' ? next.code.trim() : '';
+    if (nextCode && nextCode !== prevCode) {
+      for (const log of store.aiLogs) {
+        if (log.courseId === id && log.courseCode !== nextCode) {
+          log.courseCode = nextCode;
+          propagated = true;
+        }
+      }
+      for (const exp of store.exportHistory) {
+        if (exp.courseId === id && exp.courseCode !== nextCode) {
+          exp.courseCode = nextCode;
+          propagated = true;
+        }
+      }
+    }
+  } else if (key === 'departments') {
+    const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
+    const nextName = typeof next.name === 'string' ? next.name.trim() : '';
+    const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
+    if (prevName && nextName && nextName !== prevName) {
+      for (const intake of store.applicantIntakes) {
+        if (matchesTenant(intake, uniId) && norm(intake.departmentName) === norm(prevName)) {
+          intake.departmentName = nextName;
+          propagated = true;
+        }
+      }
+    }
+  }
+
+  return propagated;
+}
+
 export function mergeWorkspaceSync(
   store: WorkspaceData,
   payload: WorkspaceSyncPayload,
@@ -606,6 +777,7 @@ export function mergeWorkspaceSync(
 
   if (payload.collections && typeof payload.collections === 'object' && !Array.isArray(payload.collections)) {
     const incomingCollections = payload.collections as Record<string, unknown>;
+    const updatedEntities: Array<{ key: WorkspaceArrayKey; prev: AnyRecord; next: AnyRecord }> = [];
     for (const key of WORKSPACE_ARRAY_KEYS) {
       const rawList = incomingCollections[key];
       if (!Array.isArray(rawList)) continue;
@@ -628,6 +800,9 @@ export function mergeWorkspaceSync(
         if (!canWriteRecord(key, rec, existing, session, store)) continue;
 
         if (JSON.stringify(existing) !== JSON.stringify(rec)) {
+          if (existing && (key === 'users' || key === 'universities' || key === 'courses' || key === 'departments')) {
+            updatedEntities.push({ key, prev: existing, next: rec });
+          }
           byId.set(id, rec);
           colChanged = true;
           appliedCount += 1;
@@ -636,6 +811,12 @@ export function mergeWorkspaceSync(
 
       if (colChanged) {
         store[key] = Array.from(byId.values()).slice(0, MAX_ITEMS_PER_COLLECTION);
+        changed = true;
+      }
+    }
+
+    for (const entry of updatedEntities) {
+      if (propagateDenormalizedEdits(store, entry.key, entry.prev, entry.next)) {
         changed = true;
       }
     }
