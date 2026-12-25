@@ -607,6 +607,48 @@ export async function deleteUserAccountFromDb(email: string): Promise<boolean> {
   return false;
 }
 
+export async function deleteStaleUserProfileEmailFromDb(
+  oldEmail: string,
+  uid: string
+): Promise<boolean> {
+  const cleanOld = oldEmail.trim().toLowerCase();
+  const cleanUid = uid.trim();
+  if (!cleanOld || !cleanUid) return false;
+
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await ensurePostgresSchema();
+      await pool.query(
+        `delete from public.user_profiles where email = $1 and uid = $2`,
+        [cleanOld, cleanUid]
+      );
+      return true;
+    } catch (err) {
+      console.error('[supabaseDb] deleteStaleUserProfileEmailFromDb (pg):', sanitizeDbError(err));
+      return false;
+    }
+  }
+
+  const admin = getSupabaseAdminClient();
+  if (admin) {
+    try {
+      const { error } = await admin
+        .from('user_profiles')
+        .delete()
+        .eq('email', cleanOld)
+        .eq('uid', cleanUid);
+      assertRestOk('user_profiles', 'delete(staleEmail)', error);
+      return true;
+    } catch (err) {
+      console.error('[supabaseDb] deleteStaleUserProfileEmailFromDb (rest):', sanitizeDbError(err));
+      return false;
+    }
+  }
+
+  return false;
+}
+
 function mapRowToGateAccount(r: Record<string, unknown>): GateAuthAccount | null {
   const role = String(r.role || '') as AppPortalRole;
   if (role !== 'super_admin' && role !== 'university_admin' && role !== 'teacher' && role !== 'student') {

@@ -81,6 +81,7 @@ import {
   isSmtpSendAccepted,
 } from './server/emailAndPasswordPolicy.js';
 import {
+  deleteStaleUserProfileEmailFromDb,
   deleteUserAccountFromDb,
   ensureSupabaseAuthUser,
   getDbBackendMode,
@@ -1167,7 +1168,18 @@ function ensureWorkspaceAccountsHydrated(): boolean {
     accounts: authAccountStore,
     superAdminEmail: SUPER_ADMIN_EMAIL,
   });
-  return res.hydratedEmails.length > 0 || res.syncedStatusEmails.length > 0;
+  if (res.migratedEmails.length > 0 && getDbBackendMode() !== 'local_fallback' && dbHydratedSuccessfully) {
+    for (const mig of res.migratedEmails) {
+      if (mig.oldEmail !== SUPER_ADMIN_EMAIL) {
+        void deleteStaleUserProfileEmailFromDb(mig.oldEmail, mig.uid);
+      }
+    }
+  }
+  return (
+    res.hydratedEmails.length > 0 ||
+    res.syncedStatusEmails.length > 0 ||
+    res.migratedEmails.length > 0
+  );
 }
 
 function ensureAccountActivatedForEmail(email: string): StoredAuthAccount | null {

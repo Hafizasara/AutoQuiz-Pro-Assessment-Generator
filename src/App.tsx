@@ -4924,7 +4924,25 @@ export default function App() {
             onManageStudentActivation={handleManageStudentActivation}
             onUpdateUser={(uid, patch) => {
               const prevUser = users.find((u) => u.uid === uid);
+              const nextEmailNorm =
+                typeof patch.email === 'string' ? patch.email.trim().toLowerCase() : '';
+              if (
+                nextEmailNorm &&
+                prevUser &&
+                nextEmailNorm !== (prevUser.email || '').trim().toLowerCase() &&
+                users.some(
+                  (u) => u.uid !== uid && (u.email || '').trim().toLowerCase() === nextEmailNorm
+                )
+              ) {
+                showToast(
+                  `Cannot change email to "${patch.email?.trim()}" because another account already uses that email address.`,
+                  'warning',
+                  'Email Already In Use'
+                );
+                return;
+              }
               const prevCoursesSnapshot = courses;
+              const prevMaterialsSnap = materials;
               const prevAttemptsSnap = attempts;
               const prevProctoringSnap = proctoringEvents;
               const prevReassessSnap = reassessmentAuthorizations;
@@ -4944,6 +4962,7 @@ export default function App() {
                 nextEmail: patch.email,
                 universityId: prevUser?.universityId || activeUniversity.id,
                 courses: synced.courses,
+                materials,
                 attempts,
                 proctoringEvents,
                 reassessmentAuthorizations,
@@ -4954,6 +4973,7 @@ export default function App() {
               setUsers(synced.users);
               setCourses(propagated.courses);
               if (propagated.changed) {
+                setMaterials(propagated.materials);
                 setAttempts(propagated.attempts);
                 setProctoringEvents(propagated.proctoringEvents);
                 setReassessmentAuthorizations(propagated.reassessmentAuthorizations);
@@ -4965,6 +4985,7 @@ export default function App() {
                 if (!v.ok && prevUser) {
                   setUsers((prev) => prev.map((u) => (u.uid === uid ? prevUser : u)));
                   setCourses(prevCoursesSnapshot);
+                  setMaterials(prevMaterialsSnap);
                   setAttempts(prevAttemptsSnap);
                   setProctoringEvents(prevProctoringSnap);
                   setReassessmentAuthorizations(prevReassessSnap);

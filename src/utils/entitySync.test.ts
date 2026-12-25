@@ -13,6 +13,7 @@ import type {
   BillingTransaction,
   Course,
   ExportRecord,
+  LectureMaterial,
   ProctoringEvent,
   QuizAttempt,
   ReassessmentAuthorization,
@@ -210,12 +211,30 @@ test('propagateUserProfileEdit updates teacher name across courses, invitations,
     },
   ];
 
+  const materials: LectureMaterial[] = [
+    {
+      id: 'mat_1',
+      universityId: 'uni_1',
+      courseId: 'c_1',
+      moduleId: 'm_1',
+      title: 'Week 1 Slides',
+      fileType: 'SLIDES',
+      contentText: 'Content',
+      visibility: 'shared',
+      version: 1,
+      uploadedByUid: 'tch_1',
+      uploaderName: 'Old Teacher',
+      updatedAt: '2026-01-01',
+    },
+  ];
+
   const out = propagateUserProfileEdit({
     uid: 'tch_1',
     prevUser,
     nextName: 'Dr. Updated',
     universityId: 'uni_1',
     courses,
+    materials,
     attempts: [],
     proctoringEvents: [],
     reassessmentAuthorizations: reassessments,
@@ -226,6 +245,7 @@ test('propagateUserProfileEdit updates teacher name across courses, invitations,
 
   assert.equal(out.changed, true);
   assert.equal(out.courses[0].teacherName, 'Dr. Updated');
+  assert.equal(out.materials[0].uploaderName, 'Dr. Updated');
   assert.equal(out.teacherInvitations[0].teacherName, 'Dr. Updated');
   assert.equal(out.aiLogs[0].teacherName, 'Dr. Updated');
   assert.equal(out.aiLogs[0].actorName, 'Dr. Updated');

@@ -5,6 +5,7 @@ import type {
   BillingTransaction,
   Course,
   ExportRecord,
+  LectureMaterial,
   ProctoringEvent,
   QuizAttempt,
   ReassessmentAuthorization,
@@ -25,6 +26,7 @@ export function propagateUserProfileEdit(params: {
   nextEmail?: string;
   universityId: string;
   courses: Course[];
+  materials?: LectureMaterial[];
   attempts: QuizAttempt[];
   proctoringEvents: ProctoringEvent[];
   reassessmentAuthorizations: ReassessmentAuthorization[];
@@ -34,6 +36,7 @@ export function propagateUserProfileEdit(params: {
 }): {
   changed: boolean;
   courses: Course[];
+  materials: LectureMaterial[];
   attempts: QuizAttempt[];
   proctoringEvents: ProctoringEvent[];
   reassessmentAuthorizations: ReassessmentAuthorization[];
@@ -52,6 +55,7 @@ export function propagateUserProfileEdit(params: {
     return {
       changed: false,
       courses: params.courses,
+      materials: params.materials || [],
       attempts: params.attempts,
       proctoringEvents: params.proctoringEvents,
       reassessmentAuthorizations: params.reassessmentAuthorizations,
@@ -72,6 +76,17 @@ export function propagateUserProfileEdit(params: {
         return c;
       })
     : params.courses;
+
+  const materials =
+    nameChanged && params.materials
+      ? params.materials.map((m) => {
+          if (m.uploadedByUid === params.uid && m.uploaderName !== cleanNextName) {
+            changed = true;
+            return { ...m, uploaderName: cleanNextName };
+          }
+          return m;
+        })
+      : params.materials || [];
 
   const attempts = params.attempts.map((a) => {
     const matches =
@@ -171,6 +186,7 @@ export function propagateUserProfileEdit(params: {
   return {
     changed,
     courses,
+    materials,
     attempts,
     proctoringEvents,
     reassessmentAuthorizations,

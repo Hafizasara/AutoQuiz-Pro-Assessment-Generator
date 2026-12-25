@@ -22,14 +22,35 @@ export interface ExtendedWorkspaceUserLike extends WorkspaceUserLike {
 
 const HYDRATABLE_ROLES = new Set<PlatformRole>(['university_admin', 'teacher', 'student']);
 
+export interface HydratedEmailMigration {
+  oldEmail: string;
+  newEmail: string;
+  uid: string;
+}
+
 export function hydrateActivatedAccountsFromWorkspace(params: {
   workspaceUsers: ExtendedWorkspaceUserLike[];
   accounts: Map<string, HydratedAuthAccount>;
   superAdminEmail: string;
-}): { hydratedEmails: string[]; syncedStatusEmails: string[] } {
+}): {
+  hydratedEmails: string[];
+  syncedStatusEmails: string[];
+  migratedEmails: HydratedEmailMigration[];
+} {
   const hydratedEmails: string[] = [];
   const syncedStatusEmails: string[] = [];
+  const migratedEmails: HydratedEmailMigration[] = [];
   const cleanSuper = params.superAdminEmail.trim().toLowerCase();
+
+  // Index existing non-super-admin accounts by uid so email edits migrate instead of duplicating
+  const emailByUid = new Map<string, string>();
+  for (const [acctEmail, acct] of params.accounts.entries()) {
+    const cleanKey = acctEmail.trim().toLowerCase();
+    if (cleanKey === cleanSuper || acct.role === 'super_admin') continue;
+    if (acct.uid && acct.uid.trim()) {
+      emailByUid.set(acct.uid.trim(), acctEmail);
+    }
+  }
 
   for (const wu of params.workspaceUsers) {
     const cleanEmail = typeof wu.email === 'string' ? wu.email.trim().toLowerCase() : '';
@@ -58,6 +79,32 @@ export function hydrateActivatedAccountsFromWorkspace(params: {
     const existing = params.accounts.get(cleanEmail);
     const storedPwHash = typeof wu.passwordHash === 'string' ? wu.passwordHash : existing?.passwordHash || '';
     if (!existing) {
+      const priorKey = emailByUid.get(uid);
+      const priorAcct = priorKey ? params.accounts.get(priorKey) : undefined;
+      if (priorKey && priorAcct && priorKey.trim().toLowerCase() !== cleanEmail) {
+        // Safe in-place migration: remove old email key and preserve passwordHash & privileges
+        params.accounts.delete(priorKey);
+        const migratedAcct: HydratedAuthAccount = {
+          ...priorAcct,
+          uid,
+          email: cleanEmail,
+          displayName,
+          role,
+          universityId,
+          passwordHash: storedPwHash || priorAcct.passwordHash || '',
+          status: wsStatus,
+          activationStatus: 'active',
+          ...(typeof wu.isInitialUniversityAdmin === 'boolean'
+            ? { isInitialUniversityAdmin: wu.isInitialUniversityAdmin }
+            : {}),
+        };
+        params.accounts.set(cleanEmail, migratedAcct);
+        emailByUid.set(uid, cleanEmail);
+        syncedStatusEmails.push(cleanEmail);
+        migratedEmails.push({ oldEmail: priorKey.trim().toLowerCase(), newEmail: cleanEmail, uid });
+        continue;
+      }
+
       const nextAcct: HydratedAuthAccount = {
         uid,
         email: cleanEmail,
@@ -72,6 +119,7 @@ export function hydrateActivatedAccountsFromWorkspace(params: {
           : {}),
       };
       params.accounts.set(cleanEmail, nextAcct);
+      emailByUid.set(uid, cleanEmail);
       hydratedEmails.push(cleanEmail);
       continue;
     }
@@ -101,7 +149,7 @@ export function hydrateActivatedAccountsFromWorkspace(params: {
     }
   }
 
-  return { hydratedEmails, syncedStatusEmails };
+  return { hydratedEmails, syncedStatusEmails, migratedEmails };
 }
 
 export interface RedeemedActivationLike {

@@ -342,3 +342,48 @@ test('recoverActivatedAccountFromStores never auto-activates pending, unredeemed
   assert.equal(redeemedRes.account?.role, 'teacher');
 });
 
+test('migrates email edits in-place by uid, deletes old email key, and preserves passwordHash', () => {
+  const accounts = new Map<string, HydratedAuthAccount>();
+  accounts.set('old.teacher@ptut.edu.pk', {
+    uid: 'usr_teacher_mig',
+    email: 'old.teacher@ptut.edu.pk',
+    displayName: 'Old Teacher',
+    role: 'teacher',
+    universityId: 'uni_a',
+    passwordHash: 'scrypt:salt:hash123',
+    status: 'active',
+    activationStatus: 'active',
+  });
+
+  const res = hydrateActivatedAccountsFromWorkspace({
+    workspaceUsers: [
+      {
+        uid: 'usr_teacher_mig',
+        email: 'new.teacher@ptut.edu.pk',
+        displayName: 'Dr. Updated',
+        role: 'teacher',
+        universityId: 'uni_a',
+        status: 'active',
+        activationStatus: 'active',
+      },
+    ],
+    accounts,
+    superAdminEmail: SUPER_ADMIN,
+  });
+
+  assert.equal(accounts.has('old.teacher@ptut.edu.pk'), false);
+  const migrated = accounts.get('new.teacher@ptut.edu.pk');
+  assert.ok(migrated);
+  assert.equal(migrated.uid, 'usr_teacher_mig');
+  assert.equal(migrated.displayName, 'Dr. Updated');
+  assert.equal(migrated.passwordHash, 'scrypt:salt:hash123');
+  assert.deepEqual(res.migratedEmails, [
+    {
+      oldEmail: 'old.teacher@ptut.edu.pk',
+      newEmail: 'new.teacher@ptut.edu.pk',
+      uid: 'usr_teacher_mig',
+    },
+  ]);
+});
+
+

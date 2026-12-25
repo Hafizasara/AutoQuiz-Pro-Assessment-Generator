@@ -468,9 +468,16 @@ function canWriteRecord(
     if (existing && norm(existing.role)) {
       incoming.role = existing.role;
     }
-    if (!existing && store) {
+    if (store) {
       const incomingEmail = norm(incoming.email);
-      if (incomingEmail && store.users.some((u) => norm(u.email) === incomingEmail)) {
+      const existingId = existing ? getRecordId(key, existing) : '';
+      if (
+        incomingEmail &&
+        store.users.some((u) => {
+          if (norm(u.email) !== incomingEmail) return false;
+          return !existing || getRecordId(key, u) !== existingId;
+        })
+      ) {
         return false;
       }
     }
@@ -622,6 +629,12 @@ function propagateDenormalizedEdits(
         for (const c of store.courses) {
           if (c.teacherUid === id && c.teacherName !== nextName) {
             c.teacherName = nextName;
+            propagated = true;
+          }
+        }
+        for (const mat of store.materials) {
+          if (mat.uploadedByUid === id && mat.uploaderName !== nextName) {
+            mat.uploaderName = nextName;
             propagated = true;
           }
         }
