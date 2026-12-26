@@ -254,7 +254,7 @@ export function SharedQuizAttemptScreen({
       }
 
       if (isOfficial && document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
+        document.exitFullscreen?.().catch(() => { });
       }
 
       const finalWarningCount =
@@ -385,8 +385,8 @@ export function SharedQuizAttemptScreen({
         next === 1
           ? 'warning_1'
           : next === 2
-          ? 'warning_2'
-          : 'warning_3_auto_submit';
+            ? 'warning_2'
+            : 'warning_3_auto_submit';
 
       onRecordProctoringEvent?.({
         attemptId,
@@ -508,22 +508,20 @@ export function SharedQuizAttemptScreen({
     return (
       <div className={wrapClass}>
         <div
-          className={`${
-            isOfficial
+          className={`${isOfficial
               ? 'max-w-xl w-full bg-[#14141C] border border-[#272735] rounded-2xl p-8 shadow-2xl space-y-5'
               : 'bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 rounded-2xl p-8 space-y-5'
-          }`}
+            }`}
         >
           <div
-            className={`flex items-center gap-2.5 text-xs font-mono font-bold ${
-              wasTerminated
+            className={`flex items-center gap-2.5 text-xs font-mono font-bold ${wasTerminated
                 ? isOfficial
                   ? 'text-red-400'
                   : 'text-red-700'
                 : isOfficial
-                ? 'text-emerald-400'
-                : 'text-emerald-700'
-            }`}
+                  ? 'text-emerald-400'
+                  : 'text-emerald-700'
+              }`}
           >
             {wasTerminated ? (
               <ShieldAlert className={`w-5 h-5 shrink-0 ${isOfficial ? 'text-red-400' : 'text-red-600'}`} />
@@ -534,8 +532,8 @@ export function SharedQuizAttemptScreen({
               {wasTerminated
                 ? 'ASSESSMENT CLOSED & LOCKED (3 WARNINGS)'
                 : isOfficial
-                ? 'OFFICIAL ASSESSMENT SUBMITTED'
-                : 'PRACTICE QUIZ COMPLETED'}{' '}
+                  ? 'OFFICIAL ASSESSMENT SUBMITTED'
+                  : 'PRACTICE QUIZ COMPLETED'}{' '}
               · RECEIPT {receipt.submissionReceipt}
             </span>
           </div>
@@ -600,16 +598,16 @@ export function SharedQuizAttemptScreen({
                     isPending && band === 'incorrect'
                       ? 'font-semibold text-amber-700 dark:text-amber-400'
                       : band === 'correct'
-                      ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                      : band === 'partial'
-                      ? 'font-semibold text-amber-700 dark:text-amber-400'
-                      : 'font-semibold text-red-600 dark:text-red-400';
+                        ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                        : band === 'partial'
+                          ? 'font-semibold text-amber-700 dark:text-amber-400'
+                          : 'font-semibold text-red-600 dark:text-red-400';
                   const badgeColorClass =
                     band === 'correct'
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
                       : band === 'partial' || isPending
-                      ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-300'
-                      : 'bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300';
+                        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70 text-amber-700 dark:text-amber-300'
+                        : 'bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-800/70 text-red-700 dark:text-red-300';
                   return (
                     <div key={q.id} className="p-4 rounded-xl border border-[#E2E8F0] dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
@@ -622,10 +620,10 @@ export function SharedQuizAttemptScreen({
                               ? `Pending · ~${earnedPts}/${maxPts}`
                               : 'Pending Review'
                             : band === 'correct'
-                            ? `${earnedPts}/${maxPts} · Correct`
-                            : band === 'partial'
-                            ? `${earnedPts}/${maxPts} · Partial`
-                            : `0/${maxPts} · Incorrect`}
+                              ? `${earnedPts}/${maxPts} · Correct`
+                              : band === 'partial'
+                                ? `${earnedPts}/${maxPts} · Partial`
+                                : `0/${maxPts} · Incorrect`}
                         </span>
                       </div>
                       <div>
@@ -648,11 +646,10 @@ export function SharedQuizAttemptScreen({
 
           <button
             onClick={onExitAttempt}
-            className={`px-5 py-2.5 text-xs font-semibold text-white rounded-xl cursor-pointer transition-colors ${
-              isOfficial
+            className={`px-5 py-2.5 text-xs font-semibold text-white rounded-xl cursor-pointer transition-colors ${isOfficial
                 ? 'bg-[#6246EA] hover:bg-[#5438DC]'
                 : 'bg-[#0F172A] dark:bg-slate-800 dark:border dark:border-slate-700 hover:bg-slate-800'
-            }`}
+              }`}
           >
             {isOfficial ? 'Return to Attempt Status & Assessments' : 'Return to Module Workspace'}
           </button>
@@ -752,7 +749,7 @@ export function SharedQuizAttemptScreen({
                         const availH = window.screen.availHeight || window.innerHeight;
                         setIsFullViewport(window.innerWidth >= availW * 0.85 && window.innerHeight >= availH * 0.8);
                       })
-                      .catch(() => {});
+                      .catch(() => { });
                   }}
                   className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#6246EA] hover:bg-[#5438DC] rounded-xl cursor-pointer inline-flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(98,70,234,0.3)]"
                 >
@@ -776,26 +773,24 @@ export function SharedQuizAttemptScreen({
 
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                 <span
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-                    warningCount === 0
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${warningCount === 0
                       ? 'bg-[#1A1A24] border-[#323244] text-[#F5C563]'
                       : warningCount === 1
-                      ? 'bg-[#2B2214] border-amber-500/60 text-amber-300'
-                      : 'bg-[#2D151A] border-red-500/70 text-red-300'
-                  }`}
+                        ? 'bg-[#2B2214] border-amber-500/60 text-amber-300'
+                        : 'bg-[#2D151A] border-red-500/70 text-red-300'
+                    }`}
                 >
                   <ShieldAlert className="w-3.5 h-3.5" />
                   <span>Warnings: {warningCount} / 3</span>
                 </span>
 
                 <div
-                  className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-lg font-mono text-base font-bold tabular-nums border ${
-                    isLowTime
+                  className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-lg font-mono text-base font-bold tabular-nums border ${isLowTime
                       ? 'bg-red-600/90 border-red-400 text-white animate-pulse'
                       : isWarningTime
-                      ? 'bg-amber-600/90 border-amber-400 text-white'
-                      : 'bg-[#221B46] border-[#4E3C96] text-white'
-                  }`}
+                        ? 'bg-amber-600/90 border-amber-400 text-white'
+                        : 'bg-[#221B46] border-[#4E3C96] text-white'
+                    }`}
                 >
                   <Clock className={`w-4 h-4 ${isLowTime || isWarningTime ? 'text-white' : 'text-[#A78BFA]'}`} />
                   <span>
@@ -815,7 +810,7 @@ export function SharedQuizAttemptScreen({
                 {proctoringEnabled && !isFullscreen && document.documentElement.requestFullscreen && (
                   <button
                     type="button"
-                    onClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}
+                    onClick={() => document.documentElement.requestFullscreen?.().catch(() => { })}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer shrink-0"
                   >
                     <Maximize2 className="w-3.5 h-3.5" />
@@ -832,7 +827,7 @@ export function SharedQuizAttemptScreen({
                 </span>
                 <button
                   type="button"
-                  onClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}
+                  onClick={() => document.documentElement.requestFullscreen?.().catch(() => { })}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-[#6246EA] hover:bg-[#5438DC] rounded-lg cursor-pointer shrink-0"
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
@@ -888,11 +883,10 @@ export function SharedQuizAttemptScreen({
                     return (
                       <label
                         key={opt}
-                        className={`flex items-center gap-3.5 px-4 py-3.5 rounded-xl border text-sm sm:text-[15px] cursor-pointer transition-all ${
-                          selected
+                        className={`flex items-center gap-3.5 px-4 py-3.5 rounded-xl border text-sm sm:text-[15px] cursor-pointer transition-all ${selected
                             ? 'bg-[#1F183E] border-[#6C4EF6] text-white font-medium shadow-[0_0_0_1px_rgba(108,78,246,0.35)]'
                             : 'bg-[#1B1B26] border-[#2C2C3C] hover:bg-[#222230] hover:border-[#424258] text-[#E5E7EB]'
-                        }`}
+                          }`}
                       >
                         <input
                           type="radio"
@@ -902,11 +896,10 @@ export function SharedQuizAttemptScreen({
                           className="sr-only"
                         />
                         <span
-                          className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
-                            selected
+                          className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${selected
                               ? 'border-[#8B6FFF] bg-[#6246EA]/25 shadow-[0_0_8px_rgba(124,92,255,0.65)]'
                               : 'border-[#52526B] bg-transparent'
-                          }`}
+                            }`}
                         >
                           {selected && <span className="w-2 h-2 rounded-full bg-white" />}
                         </span>
@@ -983,13 +976,12 @@ export function SharedQuizAttemptScreen({
                       key={q.id}
                       type="button"
                       onClick={() => setCurrentIdx(qi)}
-                      className={`w-9 h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${
-                        isActive
+                      className={`w-9 h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer ${isActive
                           ? 'bg-[#6246EA] border-[#7B61FF] text-white shadow-[0_0_12px_rgba(98,70,234,0.45)]'
                           : isAnswered
-                          ? 'bg-[#1D2824] border-emerald-500/50 text-emerald-300'
-                          : 'bg-[#1E1E2B] border-[#2E2E40] text-[#9CA3AF] hover:border-[#6C4EF6] hover:text-white'
-                      }`}
+                            ? 'bg-[#1D2824] border-emerald-500/50 text-emerald-300'
+                            : 'bg-[#1E1E2B] border-[#2E2E40] text-[#9CA3AF] hover:border-[#6C4EF6] hover:text-white'
+                        }`}
                       title={isAnswered ? `Q${qi + 1} (Answered)` : `Q${qi + 1} (Unanswered)`}
                     >
                       {qi + 1}
@@ -1096,9 +1088,8 @@ export function SharedQuizAttemptScreen({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div
-              className={`text-xs font-mono font-bold ${
-                isOfficial ? 'text-[#4F46E5] dark:text-indigo-400' : 'text-emerald-700 dark:text-emerald-400'
-              }`}
+              className={`text-xs font-mono font-bold ${isOfficial ? 'text-[#4F46E5] dark:text-indigo-400' : 'text-emerald-700 dark:text-emerald-400'
+                }`}
             >
               {isOfficial ? 'OFFICIAL ASSESSMENT' : 'PRACTICE QUIZ'} · {courseLabel}
             </div>
@@ -1134,7 +1125,7 @@ export function SharedQuizAttemptScreen({
             {proctoringEnabled && !isFullscreen && document.documentElement.requestFullscreen && (
               <button
                 type="button"
-                onClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}
+                onClick={() => document.documentElement.requestFullscreen?.().catch(() => { })}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-[#4F46E5] dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800/70 bg-white dark:bg-slate-900 rounded-lg cursor-pointer shrink-0"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
@@ -1201,15 +1192,14 @@ export function SharedQuizAttemptScreen({
                   key={q.id}
                   disabled={disabledJump}
                   onClick={() => setCurrentIdx(qi)}
-                  className={`h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer disabled:opacity-40 ${
-                    isActive
+                  className={`h-9 rounded-lg text-xs font-mono font-bold border transition-colors cursor-pointer disabled:opacity-40 ${isActive
                       ? isOfficial
                         ? 'bg-[#4F46E5] border-[#4F46E5] text-white'
                         : 'bg-emerald-600 border-emerald-600 text-white'
                       : isAnswered
-                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-[#0F172A] dark:text-slate-100'
-                      : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-800 text-[#64748B] dark:text-slate-400'
-                  }`}
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-[#0F172A] dark:text-slate-100'
+                        : 'bg-white dark:bg-slate-900 border-[#E2E8F0] dark:border-slate-800 text-[#64748B] dark:text-slate-400'
+                    }`}
                 >
                   {qi + 1}
                 </button>
@@ -1266,13 +1256,12 @@ export function SharedQuizAttemptScreen({
                 {currentQuestion.options.map((opt, oi) => (
                   <label
                     key={opt}
-                    className={`flex items-center gap-3 p-3.5 rounded-lg border text-xs cursor-pointer transition-colors ${
-                      answers[currentQuestion.id] === opt
+                    className={`flex items-center gap-3 p-3.5 rounded-lg border text-xs cursor-pointer transition-colors ${answers[currentQuestion.id] === opt
                         ? isOfficial
                           ? 'border-[#4F46E5] bg-indigo-50/50 font-semibold text-[#0F172A] dark:text-slate-100'
                           : 'border-emerald-600 bg-emerald-50/70 font-semibold text-[#0F172A] dark:text-slate-100'
                         : 'border-[#E2E8F0] dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#0F172A] dark:text-slate-100'
-                    }`}
+                      }`}
                   >
                     <input
                       type="radio"
@@ -1356,9 +1345,8 @@ export function SharedQuizAttemptScreen({
                       : undefined
                   }
                   onClick={() => setConfirmSubmitOpen(true)}
-                  className={`px-5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    isOfficial ? 'bg-[#4F46E5] hover:bg-[#3730A3]' : 'bg-emerald-600 hover:bg-emerald-700'
-                  }`}
+                  className={`px-5 py-2 text-xs font-semibold text-white rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${isOfficial ? 'bg-[#4F46E5] hover:bg-[#3730A3]' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
                 >
                   {isOfficial ? 'Submit Official Assessment' : 'Submit Practice Quiz'}
                 </button>
@@ -1403,9 +1391,8 @@ export function SharedQuizAttemptScreen({
               <button
                 disabled={manualSubmitBlocked}
                 onClick={() => finalizeSubmission()}
-                className={`flex-1 py-2 font-semibold text-white rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  isOfficial ? 'bg-[#4F46E5] hover:bg-[#3730A3]' : 'bg-emerald-600 hover:bg-emerald-700'
-                }`}
+                className={`flex-1 py-2 font-semibold text-white rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${isOfficial ? 'bg-[#4F46E5] hover:bg-[#3730A3]' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
               >
                 Confirm &amp; Submit
               </button>

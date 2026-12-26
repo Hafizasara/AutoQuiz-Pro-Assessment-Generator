@@ -290,6 +290,44 @@ function sanitizeUserForApi(rec: AnyRecord): AnyRecord {
   return rest;
 }
 
+function getUserAssignedCourseIds(store: WorkspaceData | undefined, uid: string, email: string, uniId: string): Set<string> {
+  const set = new Set<string>();
+  if (!store) return set;
+  const userRec = store.users.find(
+    (u) => matchesTenant(u, uniId) && (u.uid === uid || norm(u.email) === email)
+  );
+  if (Array.isArray(userRec?.assignedCourseIds)) {
+    for (const cid of userRec.assignedCourseIds) {
+      if (typeof cid === 'string' && cid.trim()) set.add(cid.trim());
+    }
+  }
+  for (const crs of store.courses) {
+    if (matchesTenant(crs, uniId) && crs.teacherUid === uid) {
+      const cid = getRecordId('courses', crs);
+      if (cid) set.add(cid);
+    }
+  }
+  return set;
+}
+
+function isFutureStartTime(rawStart: unknown): boolean {
+  if (typeof rawStart !== 'string' || !rawStart.trim()) return false;
+  const trimmed = rawStart.trim();
+  const ms = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? Date.parse(`${trimmed}T00:00:00.000Z`)
+    : Date.parse(trimmed);
+  return Number.isFinite(ms) && Date.now() + 60_000 < ms;
+}
+
+function isPastDueDate(rawDue: unknown, graceMs = 60_000): boolean {
+  if (typeof rawDue !== 'string' || !rawDue.trim()) return false;
+  const trimmed = rawDue.trim();
+  const ms = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? Date.parse(`${trimmed}T23:59:59.999Z`)
+    : Date.parse(trimmed);
+  return Number.isFinite(ms) && Date.now() > ms + graceMs;
+}
+
 function filterArrayForSession(
   key: WorkspaceArrayKey,
   items: AnyRecord[],
@@ -394,14 +432,19 @@ function filterArrayForSession(
         return sanitizeUserForStudentView(u);
       });
   }
-  if (key === 'departments' || key === 'programs' || key === 'courses' || key === 'modules') {
+  if (key === 'departments' || key === 'programs' || key === 'courses') {
     return items.filter((rec) => matchesTenant(rec, uniId));
   }
-  if (key === 'materials') {
-    return items.filter((m) => matchesTenant(m, uniId) && m.visibility === 'shared');
-  }
-  if (key === 'assessments') {
-    return items.filter((a) => matchesTenant(a, uniId) && a.status !== 'draft');
+  if (key === 'modules' || key === 'materials' || key === 'assessments') {
+    const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
+    return items.filter((rec) => {
+      if (!matchesTenant(rec, uniId)) return false;
+      if (key === 'materials' && rec.visibility !== 'shared') return false;
+      if (key === 'assessments' && rec.status === 'draft') return false;
+      const cid = typeof rec.courseId === 'string' ? rec.courseId.trim() : '';
+      if (cid) return assignedCourses.has(cid);
+      return assignedCourses.size === 0;
+    });
   }
   if (key === 'questions') {
     const studentUser = store.users.find(
@@ -409,15 +452,19 @@ function filterArrayForSession(
     );
     const assignedCourses = Array.isArray(studentUser?.assignedCourseIds)
       ? new Set(
-          studentUser.assignedCourseIds
-            .map((c) => (typeof c === 'string' ? c.trim() : ''))
-            .filter(Boolean)
-        )
+        studentUser.assignedCourseIds
+          .map((c) => (typeof c === 'string' ? c.trim() : ''))
+          .filter(Boolean)
+      )
       : new Set<string>();
     const releasedAttemptQids = new Set<string>();
+    const unreleasedOfficialQids = new Set<string>();
     for (const asmt of store.assessments) {
-      if (!matchesTenant(asmt, uniId) || !asmt.resultsReleased) continue;
+      if (!matchesTenant(asmt, uniId)) continue;
       const asmtId = getRecordId('assessments', asmt);
+      const qids = Array.isArray(asmt.questionIds)
+        ? asmt.questionIds.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).map((q) => q.trim())
+        : [];
       const hasSubmitted = store.attempts.some(
         (att) =>
           matchesTenant(att, uniId) &&
@@ -425,10 +472,10 @@ function filterArrayForSession(
           (att.studentUid === uid || norm(att.studentEmail) === email) &&
           ['submitted', 'awaiting_review', 'graded', 'returned', 'terminated'].includes(norm(att.submissionStatus))
       );
-      if (hasSubmitted && Array.isArray(asmt.questionIds)) {
-        for (const qid of asmt.questionIds) {
-          if (typeof qid === 'string' && qid.trim()) releasedAttemptQids.add(qid.trim());
-        }
+      if (asmt.resultsReleased && asmt.showAnswerKeyOnRelease !== false && hasSubmitted) {
+        for (const qid of qids) releasedAttemptQids.add(qid);
+      } else {
+        for (const qid of qids) unreleasedOfficialQids.add(qid);
       }
     }
 
@@ -443,7 +490,10 @@ function filterArrayForSession(
       .map((q) => {
         const qid = getRecordId('questions', q);
         const scope = norm(q.poolScope);
-        if (scope === 'official' && !releasedAttemptQids.has(qid)) {
+        const shouldHideKey =
+          (scope === 'official' || scope === '' || scope === 'both' || unreleasedOfficialQids.has(qid)) &&
+          !releasedAttemptQids.has(qid);
+        if (shouldHideKey) {
           const { explanation: _exp, ...rest } = q;
           return { ...rest, correctAnswer: '' };
         }
@@ -624,6 +674,37 @@ function canWriteRecord(
       if (existing && (!matchesTenant(existing, uniId) || norm(existing.actorEmail) !== email)) return false;
       return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
     }
+    if (
+      key === 'modules' ||
+      key === 'materials' ||
+      key === 'questions' ||
+      key === 'assessments' ||
+      key === 'attempts' ||
+      key === 'reassessmentAuthorizations'
+    ) {
+      if (!matchesTenant(incoming, uniId)) return false;
+      if (existing && !matchesTenant(existing, uniId)) return false;
+      const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
+      const resolveCourseId = (rec: AnyRecord | undefined): string => {
+        if (!rec) return '';
+        if (typeof rec.courseId === 'string' && rec.courseId.trim()) return rec.courseId.trim();
+        if (key === 'reassessmentAuthorizations' && typeof rec.assessmentId === 'string' && store) {
+          const asmt = store.assessments.find(
+            (a) => matchesTenant(a, uniId) && getRecordId('assessments', a) === rec.assessmentId
+          );
+          if (typeof asmt?.courseId === 'string' && asmt.courseId.trim()) return asmt.courseId.trim();
+        }
+        return '';
+      };
+      const incCid = resolveCourseId(incoming);
+      const exCid = resolveCourseId(existing);
+      if (exCid && !assignedCourses.has(exCid)) return false;
+      if (incCid && !assignedCourses.has(incCid)) return false;
+      if (!incCid && store && store.users.some((u) => matchesTenant(u, uniId) && (u.uid === uid || norm(u.email) === email))) {
+        return false;
+      }
+      return true;
+    }
     if (existing && existing.universityId && existing.universityId !== uniId) return false;
     return matchesTenant(incoming, uniId);
   }
@@ -652,10 +733,71 @@ function canWriteRecord(
       }
     }
     if (incoming.studentUid !== uid && norm(incoming.studentEmail) !== email) return false;
-    if (incoming.mode === 'official') {
+
+    const hasAssessmentId = typeof incoming.assessmentId === 'string' && incoming.assessmentId.trim().length > 0;
+    const isOfficialAttempt =
+      existing?.mode === 'official' ||
+      hasAssessmentId ||
+      norm(incoming.mode) === 'official';
+
+    if (isOfficialAttempt) {
+      incoming.mode = 'official';
+      incoming.attemptMode = 'OFFICIAL_ASSESSMENT';
+      const asmtId =
+        (typeof incoming.assessmentId === 'string' && incoming.assessmentId.trim()) ||
+        (typeof existing?.assessmentId === 'string' && existing.assessmentId.trim()) ||
+        '';
+      const asmt = store
+        ? store.assessments.find((a) => matchesTenant(a, uniId) && getRecordId('assessments', a) === asmtId)
+        : undefined;
+
+      if (!existing && store) {
+        if (!asmtId || !asmt) {
+          return false;
+        }
+        if (norm(asmt.status) === 'closed' || norm(asmt.status) === 'draft') {
+          return false;
+        }
+        const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
+        const asmtCourseId = typeof asmt.courseId === 'string' ? asmt.courseId.trim() : '';
+        if (!asmtCourseId || !assignedCourses.has(asmtCourseId)) {
+          return false;
+        }
+        if (isFutureStartTime(asmt.startTime)) {
+          return false;
+        }
+        if (isPastDueDate(asmt.dueDate, 60_000)) {
+          return false;
+        }
+        if (asmtId) {
+          const hasPriorOfficial = store.attempts.some(
+            (att) =>
+              matchesTenant(att, uniId) &&
+              att.mode === 'official' &&
+              att.assessmentId === asmtId &&
+              (att.studentUid === uid || norm(att.studentEmail) === email) &&
+              getRecordId('attempts', att) !== getRecordId('attempts', incoming)
+          );
+          if (hasPriorOfficial) {
+            const hasUnusedGrant = store.reassessmentAuthorizations.some(
+              (r) =>
+                matchesTenant(r, uniId) &&
+                r.assessmentId === asmtId &&
+                r.studentUid === uid &&
+                !r.consumed
+            );
+            if (!hasUnusedGrant) return false;
+          }
+        }
+      }
+
       const nextStatus = norm(incoming.submissionStatus);
       const isFinalizing = ['submitted', 'awaiting_review', 'graded', 'terminated'].includes(nextStatus);
       if (isFinalizing && store) {
+        // Reject late submissions past dueDate (5 min grace for in-flight auto-submit)
+        if (asmt && isPastDueDate(asmt.dueDate, 5 * 60_000)) {
+          return false;
+        }
         const answers =
           incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
             ? (incoming.answers as Record<string, string>)
@@ -665,9 +807,6 @@ function canWriteRecord(
           : Array.isArray(existing?.questionIds)
             ? (existing.questionIds.filter((x): x is string => typeof x === 'string') as string[])
             : [];
-        const asmt = store.assessments.find(
-          (a) => matchesTenant(a, uniId) && getRecordId('assessments', a) === incoming.assessmentId
-        );
         const authoritativeQids =
           Array.isArray(asmt?.questionIds) && asmt.questionIds.length > 0
             ? (asmt.questionIds.filter((x): x is string => typeof x === 'string') as string[])
@@ -726,6 +865,43 @@ function canWriteRecord(
         incoming.correctCount = 0;
         incoming.awardedMarks = 0;
       }
+      return true;
+    }
+
+    // Practice attempt: normalize mode and grade bank questions server-side when present
+    incoming.mode = 'practice';
+    incoming.attemptMode = 'SELF_PRACTICE';
+    if (store && Array.isArray(incoming.questionIds) && incoming.questionIds.length > 0) {
+      const answers =
+        incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
+          ? (incoming.answers as Record<string, string>)
+          : {};
+      const qids = incoming.questionIds.filter((x): x is string => typeof x === 'string');
+      const matchedQs = qids
+        .map((qid) =>
+          store.questions.find((q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid) as
+            | (QuestionItem & AnyRecord)
+            | undefined
+        )
+        .filter((q): q is QuestionItem & AnyRecord => Boolean(q));
+      if (matchedQs.length > 0 && matchedQs.length === qids.length) {
+        let totalMarks = 0;
+        let awardedMarks = 0;
+        let correctCount = 0;
+        for (const qRec of matchedQs) {
+          const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
+          totalMarks += qMarks;
+          const rawAns = typeof answers[qRec.id] === 'string' ? answers[qRec.id] : '';
+          const evalRes = evaluateQuestionAnswer(qRec, rawAns);
+          awardedMarks += evalRes.awardedMarks;
+          if (evalRes.scoreRatio >= 0.999) correctCount += 1;
+        }
+        const pct = totalMarks > 0 ? Math.round((awardedMarks / totalMarks) * 100) : 0;
+        incoming.scorePercent = pct;
+        incoming.passed = pct >= 75;
+        incoming.correctCount = correctCount;
+        incoming.totalQuestions = matchedQs.length;
+      }
     }
     return true;
   }
@@ -776,10 +952,13 @@ function canWriteRecord(
 function canDeleteRecord(
   key: WorkspaceArrayKey,
   existing: AnyRecord,
-  session: WorkspaceSession
+  session: WorkspaceSession,
+  store?: WorkspaceData
 ): boolean {
   if (session.role === 'super_admin') return true;
   const uniId = session.universityId;
+  const uid = session.uid;
+  const email = norm(session.email);
   if (session.role === 'university_admin') {
     if (!UNI_ADMIN_WRITABLE_ARRAYS.has(key)) return false;
     if (key === 'universities' || key === 'users' || key === 'auditLogs' || key === 'billing') return false;
@@ -787,11 +966,16 @@ function canDeleteRecord(
   }
   if (session.role === 'teacher') {
     if (!['modules', 'materials', 'questions', 'assessments', 'teacherNotifications'].includes(key)) return false;
-    return matchesTenant(existing, uniId);
+    if (!matchesTenant(existing, uniId)) return false;
+    if (key === 'teacherNotifications') return true;
+    const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
+    const cid = typeof existing.courseId === 'string' ? existing.courseId.trim() : '';
+    if (cid) return assignedCourses.has(cid);
+    return assignedCourses.size === 0;
   }
   if (session.role === 'student') {
     if (key !== 'studentNotifications') return false;
-    return matchesTenant(existing, uniId);
+    return matchesTenant(existing, uniId) && (!existing.studentUid || existing.studentUid === uid);
   }
   return false;
 }
@@ -1041,7 +1225,7 @@ export function mergeWorkspaceSync(
       store[key] = store[key].filter((rec) => {
         const id = getRecordId(key, rec);
         if (!toDelete.has(id)) return true;
-        return !canDeleteRecord(key, rec, session);
+        return !canDeleteRecord(key, rec, session, store);
       });
       if (store[key].length !== before) {
         changed = true;

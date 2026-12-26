@@ -69,8 +69,8 @@ export function hydrateActivatedAccountsFromWorkspace(params: {
       typeof wu.uid === 'string' && wu.uid.trim()
         ? wu.uid.trim()
         : `usr_${role === 'university_admin' ? 'ua' : role === 'teacher' ? 'teacher' : 'st'}_${Buffer.from(cleanEmail)
-            .toString('hex')
-            .slice(0, 10)}`;
+          .toString('hex')
+          .slice(0, 10)}`;
     const displayName =
       typeof wu.displayName === 'string' && wu.displayName.trim()
         ? wu.displayName.trim().slice(0, 120)

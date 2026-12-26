@@ -578,6 +578,277 @@ test('students can consume an existing reassessmentAuthorization for themselves 
   assert.equal(store.reassessmentAuthorizations[0].reason, 'Approved retake');
 });
 
+test('blocks mode-switching forged scores, hides both/unlabeled/showAnswerKeyOnRelease=false keys, and blocks duplicate/late official attempts', () => {
+  const store = createEmptyWorkspaceData();
+  store.users.push({
+    uid: 'usr_stu_a',
+    email: 'student@ptut.test',
+    displayName: 'Ali',
+    role: 'student',
+    universityId: 'uni_a',
+    assignedCourseIds: ['crs_1'],
+    status: 'active',
+    activationStatus: 'active',
+  });
+  store.questions.push(
+    {
+      id: 'q_both',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'approved',
+      poolScope: 'both',
+      type: 'mcq',
+      prompt: 'Both Q',
+      options: ['A', 'B'],
+      correctAnswer: 'A',
+      marks: 5,
+    },
+    {
+      id: 'q_unlabeled',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'approved',
+      type: 'mcq',
+      prompt: 'Unlabeled Q',
+      options: ['A', 'B'],
+      correctAnswer: 'B',
+      marks: 5,
+    }
+  );
+  store.assessments.push(
+    {
+      id: 'asmt_open',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'published',
+      dueDate: '2099-12-31',
+      resultsReleased: true,
+      showAnswerKeyOnRelease: false,
+      questionIds: ['q_both', 'q_unlabeled'],
+    },
+    {
+      id: 'asmt_late',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'published',
+      dueDate: '2020-01-01',
+      resultsReleased: false,
+      questionIds: ['q_both'],
+    }
+  );
+
+  // 1. Both & unlabeled answers are hidden even when resultsReleased=true if showAnswerKeyOnRelease=false
+  store.attempts.push({
+    id: 'att_existing',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    assessmentId: 'asmt_open',
+    mode: 'official',
+    studentUid: 'usr_stu_a',
+    studentEmail: 'student@ptut.test',
+    submissionStatus: 'in_progress',
+    questionIds: ['q_both', 'q_unlabeled'],
+    scorePercent: 0,
+  });
+  const stuView = buildWorkspaceResponseForSession(store, UNI_A_STUDENT);
+  assert.equal(stuView.collections.questions?.find((q) => q.id === 'q_both')?.correctAnswer, '');
+  assert.equal(stuView.collections.questions?.find((q) => q.id === 'q_unlabeled')?.correctAnswer, '');
+
+  // 2. Sending mode: 'practice' or omitting mode over an in-progress official exam still grades server-side as official
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_existing',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_open',
+            mode: 'practice',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            answers: { q_both: 'B', q_unlabeled: 'A' }, // both wrong
+            scorePercent: 100,
+            passed: true,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(store.attempts[0].mode, 'official');
+  assert.equal(store.attempts[0].scorePercent, 0);
+  assert.equal(store.attempts[0].passed, false);
+
+  // 3. Second attempt under new ID (without grant) & late submission past dueDate are both blocked
+  const extraAndLate = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_extra',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_open',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            answers: { q_both: 'A', q_unlabeled: 'B' },
+            scorePercent: 100,
+          },
+          {
+            id: 'att_late_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_late',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            answers: { q_both: 'A' },
+            scorePercent: 100,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(extraAndLate.appliedCount, 0);
+  assert.equal(store.attempts.length, 1);
+});
+
+test('scopes teacher writes/deletes to assigned courses and blocks student cross-course access, early submissions, and foreign notification deletion', () => {
+  const store = createEmptyWorkspaceData();
+  store.users.push(
+    {
+      uid: 'usr_tch_a',
+      email: 'teacher@ptut.test',
+      displayName: 'Dr. A',
+      role: 'teacher',
+      universityId: 'uni_a',
+      assignedCourseIds: ['crs_assigned'],
+      status: 'active',
+      activationStatus: 'active',
+    },
+    {
+      uid: 'usr_stu_a',
+      email: 'student@ptut.test',
+      displayName: 'Ali',
+      role: 'student',
+      universityId: 'uni_a',
+      assignedCourseIds: ['crs_assigned'],
+      status: 'active',
+      activationStatus: 'active',
+    }
+  );
+  store.courses.push(
+    { id: 'crs_assigned', universityId: 'uni_a', teacherUid: 'usr_tch_a', code: 'CS101', title: 'Assigned' },
+    { id: 'crs_other', universityId: 'uni_a', teacherUid: 'usr_tch_other', code: 'CS999', title: 'Other' }
+  );
+  store.modules.push(
+    { id: 'mod_1', universityId: 'uni_a', courseId: 'crs_assigned', title: 'M1' },
+    { id: 'mod_2', universityId: 'uni_a', courseId: 'crs_other', title: 'M2' }
+  );
+  store.materials.push(
+    { id: 'mat_1', universityId: 'uni_a', courseId: 'crs_assigned', visibility: 'shared', title: 'S1' },
+    { id: 'mat_2', universityId: 'uni_a', courseId: 'crs_other', visibility: 'shared', title: 'S2' }
+  );
+  store.assessments.push(
+    { id: 'asmt_future', universityId: 'uni_a', courseId: 'crs_assigned', status: 'published', startTime: '2099-01-01T00:00:00Z', dueDate: '2099-12-31', questionIds: [] },
+    { id: 'asmt_other', universityId: 'uni_a', courseId: 'crs_other', status: 'published', dueDate: '2099-12-31', questionIds: [] }
+  );
+  store.studentNotifications.push(
+    { id: 'not_mine', universityId: 'uni_a', studentUid: 'usr_stu_a', title: 'Mine' },
+    { id: 'not_other', universityId: 'uni_a', studentUid: 'usr_stu_other', title: 'Other' }
+  );
+
+  // Teacher cannot edit/create/delete in crs_other, but can in crs_assigned
+  const badTeacherSync = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        assessments: [
+          { id: 'asmt_hack', universityId: 'uni_a', courseId: 'crs_other', status: 'published', title: 'Hijacked' },
+          { id: 'asmt_other', universityId: 'uni_a', courseId: 'crs_other', status: 'closed', title: 'Tampered' },
+        ],
+        questions: [
+          { id: 'q_hack', universityId: 'uni_a', courseId: 'crs_other', prompt: 'Illegal' },
+        ],
+      },
+      deletedIds: {
+        modules: ['mod_2'],
+        materials: ['mat_2'],
+        assessments: ['asmt_other'],
+      },
+    },
+    UNI_A_TEACHER
+  );
+  assert.equal(badTeacherSync.appliedCount, 0);
+  assert.equal(store.assessments.length, 2);
+  assert.equal(store.assessments[1].status, 'published');
+  assert.equal(store.modules.length, 2);
+  assert.equal(store.materials.length, 2);
+
+  const goodTeacherSync = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        questions: [{ id: 'q_ok', universityId: 'uni_a', courseId: 'crs_assigned', prompt: 'Allowed' }],
+      },
+    },
+    UNI_A_TEACHER
+  );
+  assert.equal(goodTeacherSync.appliedCount, 1);
+
+  // Student only sees enrolled course modules/materials/assessments
+  const stuView = buildWorkspaceResponseForSession(store, UNI_A_STUDENT);
+  assert.deepEqual(stuView.collections.modules?.map((m) => m.id), ['mod_1']);
+  assert.deepEqual(stuView.collections.materials?.map((m) => m.id), ['mat_1']);
+  assert.deepEqual(stuView.collections.assessments?.map((a) => a.id), ['asmt_future']);
+
+  // Student cannot submit official attempts for unenrolled course or before startTime, nor delete another student's notification
+  const badStudentSync = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_unenrolled',
+            universityId: 'uni_a',
+            courseId: 'crs_other',
+            assessmentId: 'asmt_other',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+          },
+          {
+            id: 'att_early',
+            universityId: 'uni_a',
+            courseId: 'crs_assigned',
+            assessmentId: 'asmt_future',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+          },
+        ],
+      },
+      deletedIds: {
+        studentNotifications: ['not_other', 'not_mine'],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(store.attempts.length, 0);
+  assert.deepEqual(store.studentNotifications.map((n) => n.id), ['not_other']);
+  assert.equal(badStudentSync.appliedCount, 1); // only not_mine deleted
+});
+
 
 
 
