@@ -1844,11 +1844,6 @@ export async function extractDocxContentAndFigures(
   };
 }
 
-export async function extractTextFromDocxBuffer(buffer: ArrayBuffer | Uint8Array): Promise<string> {
-  const { text } = await extractDocxContentAndFigures(buffer);
-  return text;
-}
-
 export async function extractFiguresFromDocxBuffer(
   buffer: ArrayBuffer | Uint8Array
 ): Promise<LectureMaterialFigure[]> {
@@ -2303,11 +2298,6 @@ export async function extractPdfContentAndFigures(
   } finally {
     await loadingTask.destroy();
   }
-}
-
-export async function extractTextFromPdfBuffer(buffer: ArrayBuffer): Promise<string> {
-  const { text } = await extractPdfContentAndFigures(buffer);
-  return text;
 }
 
 export function extractTextFromSpreadsheetBuffer(buffer: ArrayBuffer | Uint8Array): string {

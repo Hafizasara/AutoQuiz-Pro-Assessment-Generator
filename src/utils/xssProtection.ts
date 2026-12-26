@@ -5,9 +5,6 @@
 
 const SAFE_IMAGE_DATA_URI_REGEX = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
 
-const DANGEROUS_XSS_REGEX =
-  /<\s*\/?\s*(?:script|iframe|object|embed|applet|base|meta|link)\b|<\s*svg[^>]*\bon[a-z]+\s*=|\bon(?:error|load|click|dblclick|mouseover|mouseenter|mouseleave|focus|blur|change|submit|input|keydown|keyup)\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)|expression\s*\(/i;
-
 /**
  * Allows only http://, https://, or same-origin relative paths starting with "/".
  * Rejects javascript:, vbscript:, data:, and protocol-relative "//" URLs.
@@ -64,26 +61,4 @@ export function sanitizeSafePdfSrc(raw: string | undefined | null): string {
   }
 
   return sanitizeSafeUrl(trimmed, '');
-}
-
-export function containsXssPattern(value: string): boolean {
-  return DANGEROUS_XSS_REGEX.test(value);
-}
-
-export function stripDangerousMarkup(value: string): string {
-  return String(value ?? '')
-    .replace(/\u0000/g, '')
-    .replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
-    .replace(/<\s*\/?\s*(?:script|iframe|object|embed|applet|base|meta)\b[^>]*>/gi, '')
-    .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:javascript|vbscript)\s*:/gi, '');
-}
-
-export function escapeHtmlEntities(value: string): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
