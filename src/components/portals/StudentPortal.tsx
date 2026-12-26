@@ -599,6 +599,9 @@ export function StudentPortal({
     );
     if (
       priorForAsmt &&
+      !priorForAsmt.reopened &&
+      priorForAsmt.submissionStatus !== 'in_progress' &&
+      priorForAsmt.submissionStatus !== 'returned' &&
       (priorForAsmt.terminatedByProctoring || priorForAsmt.submissionStatus === 'terminated') &&
       !hasUnusedGrant
     ) {
@@ -618,12 +621,14 @@ export function StudentPortal({
       return;
     }
 
-    const existingWarnings = Math.max(
-      attempt.warningCount ?? 0,
-      proctoringEvents.filter(
-        (e) => e.attemptId === attempt.id && e.policyAction !== 'logged'
-      ).length
-    );
+    const existingWarnings = attempt.reopened
+      ? attempt.warningCount ?? 0
+      : Math.max(
+          attempt.warningCount ?? 0,
+          proctoringEvents.filter(
+            (e) => e.attemptId === attempt.id && e.policyAction !== 'logged'
+          ).length
+        );
 
     if (
       asmt.proctoringEnabled !== false &&

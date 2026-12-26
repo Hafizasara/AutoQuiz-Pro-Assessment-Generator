@@ -517,6 +517,67 @@ test('prevents university admin from editing billing records or raising customPl
   assert.equal(store.billing.length, 0);
 });
 
+test('students can consume an existing reassessmentAuthorization for themselves but cannot forge or un-consume one', () => {
+  const store = createEmptyWorkspaceData();
+  store.reassessmentAuthorizations.push({
+    id: 'reauth_1',
+    universityId: 'uni_a',
+    assessmentId: 'asmt_1',
+    studentUid: 'usr_stu_a',
+    studentName: 'Ali',
+    authorizedByUid: 'usr_tch_a',
+    authorizedByName: 'Dr. Khan',
+    reason: 'Approved retake',
+    consumed: false,
+    createdAt: '2026-01-01',
+  });
+
+  // Student cannot forge a brand-new reassessment grant
+  const forgeRes = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        reassessmentAuthorizations: [
+          {
+            id: 'reauth_forged',
+            universityId: 'uni_a',
+            assessmentId: 'asmt_1',
+            studentUid: 'usr_stu_a',
+            consumed: false,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(forgeRes.appliedCount, 0);
+  assert.equal(store.reassessmentAuthorizations.length, 1);
+
+  // Student consuming their own grant persists consumed: true (even if client tries to set consumed: false or tamper reason)
+  const consumeRes = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        reassessmentAuthorizations: [
+          {
+            id: 'reauth_1',
+            universityId: 'uni_a',
+            assessmentId: 'asmt_other',
+            studentUid: 'usr_stu_a',
+            reason: 'Tampered',
+            consumed: false,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(consumeRes.appliedCount, 1);
+  assert.equal(store.reassessmentAuthorizations[0].consumed, true);
+  assert.equal(store.reassessmentAuthorizations[0].assessmentId, 'asmt_1');
+  assert.equal(store.reassessmentAuthorizations[0].reason, 'Approved retake');
+});
+
 
 
 

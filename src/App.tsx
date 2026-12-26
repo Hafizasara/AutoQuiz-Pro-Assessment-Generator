@@ -5435,7 +5435,7 @@ export default function App() {
                     awardedMarks,
                     totalMarks: totalM,
                     scorePercent: pct,
-                    passed: isTerminatedAttempt ? false : pct >= 75,
+                    passed: isTerminatedAttempt ? false : pct >= 50,
                     teacherFeedback: feedback,
                     submissionStatus: isTerminatedAttempt ? 'terminated' : 'graded',
                     gradedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
@@ -5461,10 +5461,22 @@ export default function App() {
               const target = attempts.find((a) => a.id === attemptId);
               const asmt = assessments.find((x) => x.id === target?.assessmentId);
               if (!asmt?.allowReopen) return;
+              const nowMs = Date.now();
+              const nowStr = new Date(nowMs).toISOString().slice(0, 16).replace('T', ' ');
               setAttempts((prev) =>
                 prev.map((att) =>
                   att.id === attemptId
-                    ? { ...att, submissionStatus: 'in_progress', reopened: true }
+                    ? {
+                        ...att,
+                        submissionStatus: 'in_progress',
+                        reopened: true,
+                        terminatedByProctoring: false,
+                        warningCount: 0,
+                        integrityStatus: 'clean',
+                        autoSubmittedReason: undefined,
+                        startedAt: nowStr,
+                        startedAtMs: nowMs,
+                      }
                     : att
                 )
               );

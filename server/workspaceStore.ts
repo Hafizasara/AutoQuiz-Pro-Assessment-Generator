@@ -160,6 +160,7 @@ const TEACHER_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
 const STUDENT_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
   'attempts',
   'proctoringEvents',
+  'reassessmentAuthorizations',
   'studentNotifications',
   'aiLogs',
   'auditLogs',
@@ -645,7 +646,7 @@ function canWriteRecord(
     if (existing) {
       if (!matchesTenant(existing, uniId)) return false;
       if (existing.studentUid !== uid && norm(existing.studentEmail) !== email) return false;
-      const lockedStatuses = new Set(['submitted', 'awaiting_review', 'graded', 'returned', 'terminated']);
+      const lockedStatuses = new Set(['submitted', 'awaiting_review', 'graded', 'terminated']);
       if (existing.mode === 'official' && lockedStatuses.has(norm(existing.submissionStatus))) {
         return false;
       }
@@ -726,6 +727,21 @@ function canWriteRecord(
         incoming.awardedMarks = 0;
       }
     }
+    return true;
+  }
+  if (key === 'reassessmentAuthorizations') {
+    if (!existing || !matchesTenant(existing, uniId)) return false;
+    if (existing.studentUid !== uid) return false;
+    // Students can only mark an existing grant for themselves as consumed (cannot forge or un-consume)
+    incoming.universityId = existing.universityId;
+    incoming.assessmentId = existing.assessmentId;
+    incoming.studentUid = existing.studentUid;
+    incoming.studentName = existing.studentName;
+    incoming.authorizedByUid = existing.authorizedByUid;
+    incoming.authorizedByName = existing.authorizedByName;
+    incoming.reason = existing.reason;
+    incoming.createdAt = existing.createdAt;
+    incoming.consumed = true;
     return true;
   }
   if (key === 'proctoringEvents') {
