@@ -625,6 +625,15 @@ export function StudentPortal({
       ).length
     );
 
+    if (
+      asmt.proctoringEnabled !== false &&
+      typeof document !== 'undefined' &&
+      document.documentElement.requestFullscreen &&
+      !document.fullscreenElement
+    ) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+
     setConfirmStartAsmt(null);
     setInspectAssessment(null);
     setActiveQuizSession({

@@ -131,6 +131,12 @@ export function SharedQuizAttemptScreen({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
   );
+  const [isFullViewport, setIsFullViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.screen === 'undefined') return true;
+    const availW = window.screen.availWidth || window.innerWidth;
+    const availH = window.screen.availHeight || window.innerHeight;
+    return window.innerWidth >= availW * 0.85 && window.innerHeight >= availH * 0.8;
+  });
 
   // Receipt after final submission or 3-warning termination
   const [receipt, setReceipt] = useState<SharedQuizSubmitPayload | null>(null);
@@ -351,13 +357,14 @@ export function SharedQuizAttemptScreen({
       return;
     }
 
-    // Request browser fullscreen on start where supported
-    if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-      document.documentElement
-        .requestFullscreen()
-        .then(() => setIsFullscreen(true))
-        .catch(() => setIsFullscreen(false));
-    }
+    const checkViewportCoverage = () => {
+      if (typeof window === 'undefined' || typeof window.screen === 'undefined') return true;
+      const availW = window.screen.availWidth || window.innerWidth;
+      const availH = window.screen.availHeight || window.innerHeight;
+      return window.innerWidth >= availW * 0.85 && window.innerHeight >= availH * 0.8;
+    };
+    setIsFullscreen(Boolean(document.fullscreenElement));
+    setIsFullViewport(checkViewportCoverage());
 
     const triggerViolation = (
       eventType: ProctoringEvent['eventType'],
@@ -419,19 +426,25 @@ export function SharedQuizAttemptScreen({
     const onFullscreenChange = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFullscreen(active);
+      setIsFullViewport(checkViewportCoverage());
       if (!active && !submittedRef.current) {
         triggerViolation('fullscreen_exit', 'Exited full-screen exam mode (Esc or window exit)');
       }
+    };
+    const onWindowResize = () => {
+      setIsFullViewport(checkViewportCoverage());
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('resize', onWindowResize);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('resize', onWindowResize);
     };
   }, [
     assessmentId,
@@ -695,6 +708,11 @@ export function SharedQuizAttemptScreen({
 
   const isLowTime = isOfficial && secondsLeft <= 60;
   const isWarningTime = isOfficial && secondsLeft <= 300 && secondsLeft > 60;
+  const requiresFullscreenGate =
+    isOfficial &&
+    proctoringEnabled &&
+    !receipt &&
+    (!isFullViewport || (Boolean(document.documentElement.requestFullscreen) && !isFullscreen));
 
   // DEDICATED FULL-VIEWPORT OFFICIAL EXAM FOCUS MODE (CENTERED DARK OBSIDIAN-VIOLET LAYOUT)
   if (isOfficial) {
@@ -706,6 +724,45 @@ export function SharedQuizAttemptScreen({
         onCut={handleAnswerCopyPaste}
         onContextMenu={handleOfficialContextMenu}
       >
+        {requiresFullscreenGate && (
+          <div className="fixed inset-0 z-[10000] bg-[#0B0B10]/98 backdrop-blur-sm flex items-center justify-center p-6">
+            <div className="max-w-md w-full bg-[#14141C] border border-[#2E2E40] rounded-2xl p-6 text-center space-y-4 shadow-2xl">
+              <div className="mx-auto w-12 h-12 rounded-xl bg-[#221B46] border border-[#4E3C96] flex items-center justify-center">
+                <Maximize2 className="w-6 h-6 text-[#A78BFA]" />
+              </div>
+              <h2 className="text-lg font-bold text-white">
+                {!isFullViewport
+                  ? 'Full-Display Browser Required'
+                  : 'Enter Full Screen to Continue Exam'}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#B4B8C8] leading-relaxed">
+                {!isFullViewport
+                  ? 'Split-screen, half-screen windows, grouped side-by-side tabs, and docked browser panels are not permitted during an Official Assessment. Maximize your browser window across your entire screen to continue.'
+                  : 'Official Exam Focus Mode requires full-screen mode. Click below to enter full screen and unlock your assessment.'}
+              </p>
+              {document.documentElement.requestFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    document.documentElement
+                      .requestFullscreen()
+                      .then(() => {
+                        setIsFullscreen(true);
+                        const availW = window.screen.availWidth || window.innerWidth;
+                        const availH = window.screen.availHeight || window.innerHeight;
+                        setIsFullViewport(window.innerWidth >= availW * 0.85 && window.innerHeight >= availH * 0.8);
+                      })
+                      .catch(() => {});
+                  }}
+                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#6246EA] hover:bg-[#5438DC] rounded-xl cursor-pointer inline-flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(98,70,234,0.3)]"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                  <span>Enter Full Screen Assessment</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div className="min-h-full w-full flex flex-col items-center justify-center px-4 sm:px-6 py-8">
           <div className="w-full max-w-[780px] space-y-5">
             {/* Card 1: Compact Centered Header Card */}
