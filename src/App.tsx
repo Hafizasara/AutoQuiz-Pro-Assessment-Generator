@@ -995,6 +995,8 @@ export default function App() {
     });
 
     const restoreSessionOnBoot = async () => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 12000);
       try {
         if (cancelled) return;
 
@@ -1003,6 +1005,7 @@ export default function App() {
           method: 'GET',
           headers,
           credentials: 'include',
+          signal: controller.signal,
         });
         if (cancelled) return;
 
@@ -1086,15 +1089,22 @@ export default function App() {
           }
         }
       } catch {
-        // Offline/transient failure: fail closed on direct /portal/* URLs without a confirmed session
+        // Offline/transient failure: redirect unauthenticated portal routes back to landing cleanly
         const fallbackCheck = evaluateUrlAccess(sessionLockedRoleRef.current);
         if (!fallbackCheck.allowed) {
           setForbiddenState({
             attemptedTarget: fallbackCheck.attemptedTarget,
             reason: fallbackCheck.reason,
           });
+        } else if (!sessionLockedRoleRef.current && fallbackCheck.mode === 'landing') {
+          setViewMode('landing');
+          setLandingRoute(fallbackCheck.publicRoute);
+          if (isPortalPathname(window.location.pathname)) {
+            window.history.replaceState({}, '', '/');
+          }
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (!cancelled) {
           setSessionRestoring(false);
           setAuthReady(true);

@@ -67,6 +67,19 @@ export async function fetchSupabasePublicConfig(): Promise<SupabasePublicConfigR
     ''
   ).trim();
 
+  // If Vite env vars are already baked in at build time, return immediately without blocking on /api/config/auth
+  if (fallbackUrl && fallbackKey) {
+    cachedConfig = {
+      provider: 'supabase',
+      supabaseUrl: fallbackUrl,
+      supabaseAnonKey: fallbackKey,
+      authConfigured: true,
+      dbConfigured: true,
+      dbMode: 'supabase_rest',
+    };
+    return cachedConfig;
+  }
+
   try {
     const res = await fetch('/api/config/auth', { cache: 'no-store' });
     if (res.ok) {
