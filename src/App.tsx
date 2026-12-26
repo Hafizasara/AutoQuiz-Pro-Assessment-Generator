@@ -324,6 +324,9 @@ export default function App() {
         setOfficialFocusActive(false);
         setViewMode('landing');
         setLandingRoute(check.publicRoute);
+        if (!sessionLockedRoleRef.current && isPortalPathname(window.location.pathname)) {
+          window.history.replaceState({}, '', '/');
+        }
       } else {
         setOfficialFocusActive(false);
         setActiveRole(check.role);
@@ -1078,6 +1081,9 @@ export default function App() {
           setForbiddenState(null);
           setViewMode('landing');
           setLandingRoute(guestUrlCheck.mode === 'landing' ? guestUrlCheck.publicRoute : 'home');
+          if (isPortalPathname(window.location.pathname)) {
+            window.history.replaceState({}, '', '/');
+          }
         }
       } catch {
         // Offline/transient failure: fail closed on direct /portal/* URLs without a confirmed session

@@ -56,7 +56,7 @@ test('evaluateUrlAccessForLocation allows matching reloaded portal role and bloc
     search: '',
     hash: '',
   });
-  assert.equal(unauthenticatedPortal.allowed, false);
+  assert.deepEqual(unauthenticatedPortal, { allowed: true, mode: 'landing', publicRoute: 'home' });
 });
 
 test('isPortalPathname detects valid portal routes accurately', () => {

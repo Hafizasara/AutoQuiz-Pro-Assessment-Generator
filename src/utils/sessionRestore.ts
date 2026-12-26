@@ -96,11 +96,7 @@ export function evaluateUrlAccessForLocation(
     const requestedRole = lowerPath.slice('/portal/'.length) as UserRole;
     if (VALID_PORTAL_ROLES.includes(requestedRole)) {
       if (!lockedRole) {
-        return {
-          allowed: false,
-          attemptedTarget: fullTarget,
-          reason: `Authentication is required before opening the ${ROLE_DISPLAY_NAMES_MAP[requestedRole]} dashboard URL directly.`,
-        };
+        return { allowed: true, mode: 'landing', publicRoute: 'home' };
       }
       if (requestedRole !== lockedRole) {
         return {
