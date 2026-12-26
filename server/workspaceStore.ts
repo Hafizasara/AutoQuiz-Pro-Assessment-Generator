@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import type { QuestionItem } from '../src/types.js';
+import { evaluateQuestionAnswer } from '../src/utils/rubricGrader.js';
 
 export type WorkspaceRole = 'super_admin' | 'university_admin' | 'teacher' | 'student';
 
@@ -125,7 +127,6 @@ const UNI_ADMIN_WRITABLE_ARRAYS = new Set<WorkspaceArrayKey>([
   'questions',
   'assessments',
   'attempts',
-  'billing',
   'auditLogs',
   'aiLogs',
   'tickets',
@@ -402,7 +403,51 @@ function filterArrayForSession(
     return items.filter((a) => matchesTenant(a, uniId) && a.status !== 'draft');
   }
   if (key === 'questions') {
-    return items.filter((q) => matchesTenant(q, uniId));
+    const studentUser = store.users.find(
+      (u) => matchesTenant(u, uniId) && (u.uid === uid || norm(u.email) === email)
+    );
+    const assignedCourses = Array.isArray(studentUser?.assignedCourseIds)
+      ? new Set(
+          studentUser.assignedCourseIds
+            .map((c) => (typeof c === 'string' ? c.trim() : ''))
+            .filter(Boolean)
+        )
+      : new Set<string>();
+    const releasedAttemptQids = new Set<string>();
+    for (const asmt of store.assessments) {
+      if (!matchesTenant(asmt, uniId) || !asmt.resultsReleased) continue;
+      const asmtId = getRecordId('assessments', asmt);
+      const hasSubmitted = store.attempts.some(
+        (att) =>
+          matchesTenant(att, uniId) &&
+          att.assessmentId === asmtId &&
+          (att.studentUid === uid || norm(att.studentEmail) === email) &&
+          ['submitted', 'awaiting_review', 'graded', 'returned', 'terminated'].includes(norm(att.submissionStatus))
+      );
+      if (hasSubmitted && Array.isArray(asmt.questionIds)) {
+        for (const qid of asmt.questionIds) {
+          if (typeof qid === 'string' && qid.trim()) releasedAttemptQids.add(qid.trim());
+        }
+      }
+    }
+
+    return items
+      .filter((q) => {
+        if (!matchesTenant(q, uniId)) return false;
+        const status = norm(q.status) || 'approved';
+        if (status !== 'approved') return false;
+        const cid = typeof q.courseId === 'string' ? q.courseId.trim() : '';
+        return assignedCourses.size > 0 && cid !== '' && assignedCourses.has(cid);
+      })
+      .map((q) => {
+        const qid = getRecordId('questions', q);
+        const scope = norm(q.poolScope);
+        if (scope === 'official' && !releasedAttemptQids.has(qid)) {
+          const { explanation: _exp, ...rest } = q;
+          return { ...rest, correctAnswer: '' };
+        }
+        return q;
+      });
   }
   if (key === 'attempts' || key === 'proctoringEvents' || key === 'reassessmentAuthorizations') {
     return items.filter(
@@ -503,10 +548,18 @@ function canWriteRecord(
       const id = getRecordId(key, incoming);
       if (id !== uniId) return false;
       if (existing) {
-        // Prevent tenant admin from self-mutating subscription status/tier to bypass billing
+        // Prevent tenant admin from self-mutating subscription status, tier, or custom plan quotas
         incoming.subscriptionTier = existing.subscriptionTier;
         incoming.subscriptionStatus = existing.subscriptionStatus;
         incoming.status = existing.status;
+        if (existing.customPlanConfig !== undefined) {
+          incoming.customPlanConfig = existing.customPlanConfig;
+        } else {
+          delete incoming.customPlanConfig;
+        }
+        incoming.aiDailyQuota = existing.aiDailyQuota;
+        incoming.startDate = existing.startDate;
+        incoming.endDate = existing.endDate;
       }
       return true;
     }
@@ -525,7 +578,14 @@ function canWriteRecord(
       const uniName = norm(store?.universities.find((u) => getRecordId('universities', u) === uniId)?.name);
       return matchesTenant(incoming, uniId) || (Boolean(uniName) && norm(incoming.universityName) === uniName);
     }
-    if (key === 'auditLogs' && (incoming.universityId === uniId || norm(incoming.actorEmail) === email)) return true;
+    if (key === 'auditLogs') {
+      if (existing && !matchesTenant(existing, uniId) && norm(existing.actorEmail) !== email) return false;
+      return incoming.universityId === uniId || norm(incoming.actorEmail) === email;
+    }
+    if (key === 'tickets') {
+      if (existing && !matchesTenant(existing, uniId) && norm(existing.submitterEmail) !== email) return false;
+      return matchesTenant(incoming, uniId) || norm(incoming.submitterEmail) === email;
+    }
     if (existing && existing.universityId && existing.universityId !== uniId) return false;
     return matchesTenant(incoming, uniId);
   }
@@ -535,6 +595,8 @@ function canWriteRecord(
     if (key === 'users') {
       const isSelf = existing && (existing.uid === uid || norm(existing.email) === email);
       if (!isSelf) return false;
+      incoming.email = existing.email;
+      incoming.activationStatus = existing.activationStatus;
       incoming.role = existing.role;
       incoming.status = existing.status;
       incoming.universityId = existing.universityId;
@@ -544,11 +606,22 @@ function canWriteRecord(
     }
     if (key === 'jobs') {
       const uniName = norm(store?.universities.find((u) => getRecordId('universities', u) === uniId)?.name);
+      if (existing && !matchesTenant(existing, uniId) && (!uniName || norm(existing.universityName) !== uniName)) {
+        return false;
+      }
       return matchesTenant(incoming, uniId) || (Boolean(uniName) && norm(incoming.universityName) === uniName);
     }
     if (key === 'emailLogs') {
       if (existing) return false;
       return !incoming.universityId || matchesTenant(incoming, uniId);
+    }
+    if (key === 'tickets') {
+      if (existing && (!matchesTenant(existing, uniId) || norm(existing.submitterEmail) !== email)) return false;
+      return matchesTenant(incoming, uniId) && norm(incoming.submitterEmail) === email;
+    }
+    if (key === 'auditLogs') {
+      if (existing && (!matchesTenant(existing, uniId) || norm(existing.actorEmail) !== email)) return false;
+      return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
     }
     if (existing && existing.universityId && existing.universityId !== uniId) return false;
     return matchesTenant(incoming, uniId);
@@ -559,24 +632,128 @@ function canWriteRecord(
   if (key === 'users') {
     const isSelf = existing && (existing.uid === uid || norm(existing.email) === email);
     if (!isSelf) return false;
+    incoming.email = existing.email;
+    incoming.activationStatus = existing.activationStatus;
     incoming.role = existing.role;
     incoming.status = existing.status;
     incoming.universityId = existing.universityId;
     incoming.assignedCourseIds = existing.assignedCourseIds;
     return true;
   }
-  if (key === 'attempts' || key === 'proctoringEvents') {
+  if (key === 'attempts') {
     if (!matchesTenant(incoming, uniId)) return false;
-    if (existing && existing.studentUid !== uid && norm(existing.studentEmail) !== email) return false;
+    if (existing) {
+      if (!matchesTenant(existing, uniId)) return false;
+      if (existing.studentUid !== uid && norm(existing.studentEmail) !== email) return false;
+      const lockedStatuses = new Set(['submitted', 'awaiting_review', 'graded', 'returned', 'terminated']);
+      if (existing.mode === 'official' && lockedStatuses.has(norm(existing.submissionStatus))) {
+        return false;
+      }
+    }
+    if (incoming.studentUid !== uid && norm(incoming.studentEmail) !== email) return false;
+    if (incoming.mode === 'official') {
+      const nextStatus = norm(incoming.submissionStatus);
+      const isFinalizing = ['submitted', 'awaiting_review', 'graded', 'terminated'].includes(nextStatus);
+      if (isFinalizing && store) {
+        const answers =
+          incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
+            ? (incoming.answers as Record<string, string>)
+            : {};
+        const qids = Array.isArray(incoming.questionIds)
+          ? (incoming.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+          : Array.isArray(existing?.questionIds)
+            ? (existing.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+            : [];
+        const asmt = store.assessments.find(
+          (a) => matchesTenant(a, uniId) && getRecordId('assessments', a) === incoming.assessmentId
+        );
+        const authoritativeQids =
+          Array.isArray(asmt?.questionIds) && asmt.questionIds.length > 0
+            ? (asmt.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+            : qids;
+        let totalMarks = 0;
+        let awardedMarks = 0;
+        let correctCount = 0;
+        let pendingReviewCount = 0;
+        const details: Record<string, { scoreRatio: number; status: 'graded' | 'pending_review'; note: string }> = {};
+
+        for (const qid of authoritativeQids) {
+          const qRec = store.questions.find(
+            (q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid
+          ) as unknown as QuestionItem | undefined;
+          if (!qRec) continue;
+          const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
+          totalMarks += qMarks;
+          const rawAns = typeof answers[qid] === 'string' ? answers[qid] : '';
+          const evalRes = evaluateQuestionAnswer(qRec, rawAns, { isOfficialSubmission: true });
+          awardedMarks += evalRes.awardedMarks;
+          if (evalRes.status === 'pending_review') {
+            pendingReviewCount += 1;
+          } else if (evalRes.scoreRatio >= 0.999) {
+            correctCount += 1;
+          }
+          details[qid] = {
+            scoreRatio: evalRes.scoreRatio,
+            status: evalRes.status,
+            note: evalRes.note,
+          };
+        }
+
+        const isTerminated = Boolean(incoming.terminatedByProctoring) || nextStatus === 'terminated';
+        const scorePercent =
+          isTerminated || totalMarks <= 0 ? 0 : Math.round((awardedMarks / totalMarks) * 100);
+        incoming.questionIds = authoritativeQids;
+        incoming.totalQuestions = authoritativeQids.length;
+        incoming.totalMarks = totalMarks;
+        incoming.awardedMarks = isTerminated ? 0 : Math.round(awardedMarks * 100) / 100;
+        incoming.correctCount = isTerminated ? 0 : correctCount;
+        incoming.scorePercent = scorePercent;
+        incoming.passed = !isTerminated && scorePercent >= 50;
+        incoming.pendingReviewCount = pendingReviewCount;
+        incoming.questionGradingDetails = details;
+        incoming.submissionStatus = isTerminated
+          ? 'terminated'
+          : pendingReviewCount > 0
+            ? 'awaiting_review'
+            : 'graded';
+        delete incoming.teacherFeedback;
+        delete incoming.reopened;
+      } else if (!isFinalizing) {
+        // In-progress drafts cannot pre-seed scores
+        incoming.scorePercent = 0;
+        incoming.passed = false;
+        incoming.correctCount = 0;
+        incoming.awardedMarks = 0;
+      }
+    }
+    return true;
+  }
+  if (key === 'proctoringEvents') {
+    if (!matchesTenant(incoming, uniId)) return false;
+    if (existing && (!matchesTenant(existing, uniId) || (existing.studentUid !== uid && norm(existing.studentEmail) !== email))) {
+      return false;
+    }
     return incoming.studentUid === uid || norm(incoming.studentEmail) === email;
   }
-  if (key === 'emailLogs') return norm(incoming.recipient) === email;
+  if (key === 'emailLogs') {
+    if (existing) return false;
+    return norm(incoming.recipient) === email;
+  }
   if (key === 'tickets') {
+    if (existing && (!matchesTenant(existing, uniId) || norm(existing.submitterEmail) !== email)) return false;
     return matchesTenant(incoming, uniId) && norm(incoming.submitterEmail) === email;
   }
   if (key === 'auditLogs') {
+    if (existing && (!matchesTenant(existing, uniId) || norm(existing.actorEmail) !== email)) return false;
     return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
   }
+  if (key === 'aiLogs') {
+    if (existing && (!matchesTenant(existing, uniId) || (existing.actorUid !== uid && norm(existing.actorName) !== email))) {
+      return false;
+    }
+    return matchesTenant(incoming, uniId) && (incoming.actorUid === uid || norm(incoming.actorName) === email);
+  }
+  if (existing && existing.universityId && existing.universityId !== uniId) return false;
   return matchesTenant(incoming, uniId);
 }
 

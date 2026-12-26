@@ -313,5 +313,210 @@ test('never exposes passwordHash to any role and prevents client sync from clear
   assert.equal(store.users[0].passwordHash, 'scrypt_salt:scrypt_secret_hash');
 });
 
+test('scopes student questions, strips official answers, grades official attempts server-side, and blocks cross-tenant ticket/audit overwrites', () => {
+  const store = createEmptyWorkspaceData();
+  store.users.push({
+    uid: 'usr_stu_a',
+    email: 'student@ptut.test',
+    displayName: 'Ali',
+    role: 'student',
+    universityId: 'uni_a',
+    assignedCourseIds: ['crs_1'],
+    status: 'active',
+    activationStatus: 'active',
+  });
+  store.questions.push(
+    {
+      id: 'q_draft',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'draft',
+      poolScope: 'practice',
+      type: 'mcq',
+      prompt: 'Draft Q',
+      correctAnswer: 'A',
+    },
+    {
+      id: 'q_other_crs',
+      universityId: 'uni_a',
+      courseId: 'crs_other',
+      status: 'approved',
+      poolScope: 'practice',
+      type: 'mcq',
+      prompt: 'Unenrolled Q',
+      correctAnswer: 'B',
+    },
+    {
+      id: 'q_official',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'approved',
+      poolScope: 'official',
+      type: 'mcq',
+      prompt: 'Official Q',
+      options: ['A', 'B'],
+      correctAnswer: 'A',
+      explanation: 'Secret key',
+      marks: 10,
+    },
+    {
+      id: 'q_practice',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'approved',
+      poolScope: 'practice',
+      type: 'mcq',
+      prompt: 'Practice Q',
+      options: ['A', 'B'],
+      correctAnswer: 'B',
+    }
+  );
+  store.assessments.push({
+    id: 'asmt_off',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    status: 'published',
+    resultsReleased: false,
+    questionIds: ['q_official'],
+  });
+  store.tickets.push({
+    id: 'tkt_other',
+    universityId: 'uni_b',
+    submitterEmail: 'victim@unib.test',
+    subject: 'Victim Ticket',
+  });
+  store.auditLogs.push({
+    id: 'aud_other',
+    universityId: 'uni_b',
+    actorEmail: 'admin@unib.test',
+    action: 'CRITICAL_EVENT',
+  });
+
+  const stuView = buildWorkspaceResponseForSession(store, UNI_A_STUDENT);
+  assert.equal(stuView.collections.questions?.length, 2);
+  const offQ = stuView.collections.questions?.find((q) => q.id === 'q_official');
+  const pracQ = stuView.collections.questions?.find((q) => q.id === 'q_practice');
+  assert.equal(offQ?.correctAnswer, '');
+  assert.equal(offQ?.explanation, undefined);
+  assert.equal(pracQ?.correctAnswer, 'B');
+
+  // Student tries to overwrite foreign ticket/audit, change own email, and forge 100% score on official attempt
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        users: [
+          {
+            uid: 'usr_stu_a',
+            email: 'hijacked@evil.test',
+            displayName: 'Ali',
+            role: 'student',
+            universityId: 'uni_a',
+          },
+        ],
+        tickets: [
+          { id: 'tkt_other', universityId: 'uni_a', submitterEmail: 'student@ptut.test', subject: 'Overwritten' },
+        ],
+        auditLogs: [
+          { id: 'aud_other', universityId: 'uni_a', actorEmail: 'student@ptut.test', action: 'Forged' },
+        ],
+        attempts: [
+          {
+            id: 'att_off_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_off',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            questionIds: ['q_official'],
+            answers: { q_official: 'B' }, // wrong answer (correct is 'A')
+            scorePercent: 100,
+            passed: true,
+            correctCount: 1,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+
+  assert.equal(store.users[0].email, 'student@ptut.test');
+  assert.equal(store.tickets[0].subject, 'Victim Ticket');
+  assert.equal(store.auditLogs[0].action, 'CRITICAL_EVENT');
+  assert.equal(store.attempts[0].scorePercent, 0);
+  assert.equal(store.attempts[0].passed, false);
+  assert.equal(store.attempts[0].submissionStatus, 'graded');
+
+  // Subsequent attempt rewrite by student is blocked once graded
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_off_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_off',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'graded',
+            scorePercent: 100,
+            passed: true,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(store.attempts[0].scorePercent, 0);
+});
+
+test('prevents university admin from editing billing records or raising customPlanConfig limits', () => {
+  const store = createEmptyWorkspaceData();
+  store.universities.push({
+    id: 'uni_a',
+    name: 'PTUT',
+    status: 'active',
+    subscriptionTier: 'plan_custom',
+    subscriptionStatus: 'active',
+    aiDailyQuota: 500,
+    customPlanConfig: { maxTeachers: 10, maxStudents: 100, dailyAiRunsLimit: 500 },
+  });
+
+  const res = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        universities: [
+          {
+            id: 'uni_a',
+            name: 'PTUT Updated',
+            status: 'active',
+            subscriptionTier: 'plan_all_inclusive',
+            aiDailyQuota: 999999,
+            customPlanConfig: { maxTeachers: 99999, maxStudents: 999999, dailyAiRunsLimit: 999999 },
+          },
+        ],
+        billing: [
+          { id: 'bill_fake', universityId: 'uni_a', amount: 0, status: 'paid' },
+        ],
+      },
+    },
+    UNI_A_ADMIN
+  );
+
+  assert.equal(res.changed, true);
+  assert.equal(store.universities[0].name, 'PTUT Updated');
+  assert.equal(store.universities[0].subscriptionTier, 'plan_custom');
+  assert.equal(store.universities[0].aiDailyQuota, 500);
+  assert.deepEqual(store.universities[0].customPlanConfig, { maxTeachers: 10, maxStudents: 100, dailyAiRunsLimit: 500 });
+  assert.equal(store.billing.length, 0);
+});
+
+
 
 

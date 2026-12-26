@@ -11,8 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "security:scan": "tsx scripts/security-scan.ts",
-    "security:audit": "bun audit",
-    "security:all": "bun audit && tsx scripts/security-scan.ts"
+    "security:audit": "npm audit",
+    "security:all": "npm audit && tsx scripts/security-scan.ts"
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
@@ -41,7 +41,6 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

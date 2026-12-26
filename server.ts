@@ -1653,7 +1653,7 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     const isProd = process.env.NODE_ENV === 'production';
-    const scriptSrc = isProd ? "script-src 'self' 'unsafe-inline'" : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
+    const scriptSrc = isProd ? "script-src 'self'" : "script-src 'self' 'unsafe-inline' 'unsafe-eval'";
     res.setHeader(
       'Content-Security-Policy',
       `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self' https://checkout.stripe.com https://*.supabase.co https://accounts.google.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://api.stripe.com; frame-src 'self' https://*.supabase.co https://accounts.google.com https://checkout.stripe.com https://js.stripe.com;`
@@ -8202,8 +8202,16 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
         if (data.displayName !== undefined && !isCleanText(data.displayName, 2, 120)) {
           return res.status(400).json({ ok: false, error: 'Full name must be between 2 and 120 characters.' });
         }
-        if (data.email !== undefined && !isValidEmail(data.email)) {
-          return res.status(400).json({ ok: false, error: 'A valid email address is required.' });
+        if (data.email !== undefined) {
+          if (!['super_admin', 'university_admin'].includes(actorRole)) {
+            return res.status(403).json({
+              ok: false,
+              error: '403 Forbidden: Only administrators can change an account email address.',
+            });
+          }
+          if (!isValidEmail(data.email)) {
+            return res.status(400).json({ ok: false, error: 'A valid email address is required.' });
+          }
         }
         if (data.avatarUrl !== undefined && !isSafeMediaOrHttpUrl(data.avatarUrl, true)) {
           return res.status(400).json({ ok: false, error: 'Profile photo must be an http(s) URL or PNG/JPEG/GIF/WebP image.' });
@@ -8500,7 +8508,22 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     status: 'pending' | 'ready';
     code?: string;
     error?: string;
+    clientBindingHash: string;
     expiresAtMs: number;
+  };
+  const OAUTH_RELAY_COOKIE = 'autoquiz_oauth_relay';
+  const readOAuthRelayCookie = (req: express.Request): string | null => {
+    const rawHeader = req.headers.cookie;
+    if (typeof rawHeader !== 'string' || !rawHeader.trim()) return null;
+    const prefix = `${OAUTH_RELAY_COOKIE}=`;
+    for (const part of rawHeader.split(';')) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        const val = trimmed.slice(prefix.length).trim();
+        return val || null;
+      }
+    }
+    return null;
   };
   const oauthRelayStore = new Map<string, OAuthRelayEntry>();
   const OAUTH_RELAY_TTL_MS = 5 * 60 * 1000;
@@ -8525,7 +8548,21 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     }
     pruneOAuthRelays();
     const relayId = crypto.randomBytes(32).toString('hex');
-    oauthRelayStore.set(relayId, { status: 'pending', expiresAtMs: Date.now() + OAUTH_RELAY_TTL_MS });
+    const clientSecret = crypto.randomBytes(32).toString('hex');
+    const clientBindingHash = crypto.createHash('sha256').update(clientSecret).digest('hex');
+    oauthRelayStore.set(relayId, {
+      status: 'pending',
+      clientBindingHash,
+      expiresAtMs: Date.now() + OAUTH_RELAY_TTL_MS,
+    });
+    const isHttps = isSecureCookieRequest(req);
+    res.cookie(OAUTH_RELAY_COOKIE, clientSecret, {
+      httpOnly: true,
+      path: '/',
+      maxAge: OAUTH_RELAY_TTL_MS,
+      sameSite: isHttps ? 'none' : 'lax',
+      secure: isHttps,
+    });
     return res.json({ ok: true, relayId });
   });
 
@@ -8540,10 +8577,18 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
       oauthRelayStore.delete(relayId);
       return res.status(404).json({ ok: false, status: 'expired' });
     }
+    const clientSecret = readOAuthRelayCookie(req);
+    const providedHash = clientSecret
+      ? crypto.createHash('sha256').update(clientSecret).digest('hex')
+      : '';
+    if (!providedHash || !timingSafeHexEqual(providedHash, entry.clientBindingHash)) {
+      return res.status(403).json({ ok: false, status: 'forbidden' });
+    }
     if (entry.status !== 'ready') {
       return res.json({ ok: true, status: 'pending' });
     }
     oauthRelayStore.delete(relayId); // Single-use
+    res.clearCookie(OAUTH_RELAY_COOKIE, { path: '/' });
     return res.json({
       ok: true,
       status: 'ready',
@@ -8555,6 +8600,59 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
   // Catch-all for unknown /api/* endpoints so JSON clients never get SPA HTML
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // External script for /auth/callback so strict CSP without 'unsafe-inline' works cleanly
+  app.get('/auth/callback.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.send(`(function () {
+  var payload = {
+    type: 'SUPABASE_OAUTH_CALLBACK',
+    search: window.location.search || '',
+    hash: window.location.hash || ''
+  };
+  var sent = false;
+  try {
+    if (window.opener && !window.opener.closed) {
+      window.opener.postMessage(payload, window.location.origin);
+      sent = true;
+    }
+  } catch (err) {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      var ch = new BroadcastChannel('supabase_oauth_callback');
+      ch.postMessage(payload);
+      ch.close();
+      sent = true;
+    }
+  } catch (err) {}
+  try {
+    localStorage.setItem('__supabase_oauth_cb__', JSON.stringify({
+      type: payload.type,
+      search: payload.search,
+      hash: payload.hash,
+      ts: Date.now()
+    }));
+    sent = true;
+  } catch (err) {}
+
+  var root = document.getElementById('oauth-cb-root');
+  var storedInRelay = root && root.getAttribute('data-stored-relay') === 'true';
+  var isPopup = Boolean(
+    storedInRelay ||
+    window.name === 'supabase_google_oauth' ||
+    window.opener
+  );
+  if (isPopup || sent) {
+    try { window.close(); } catch (err) {}
+    setTimeout(function () {
+      try { window.close(); } catch (err) {}
+    }, 250);
+    return;
+  }
+  window.location.replace('/' + (window.location.search || '') + (window.location.hash || ''));
+})();`);
   });
 
   // Lightweight same-origin callback handler for Supabase Google OAuth popups (avoids Google 403 inside iframes and COOP/partitioning issues)
@@ -8570,7 +8668,18 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     let storedInRelay = false;
     if (isValidRelayId(relayId)) {
       const entry = oauthRelayStore.get(relayId);
-      if (entry && entry.expiresAtMs > Date.now() && entry.status === 'pending' && (rawCode || rawError)) {
+      const clientSecret = readOAuthRelayCookie(req);
+      const providedHash = clientSecret
+        ? crypto.createHash('sha256').update(clientSecret).digest('hex')
+        : '';
+      if (
+        entry &&
+        entry.expiresAtMs > Date.now() &&
+        entry.status === 'pending' &&
+        providedHash &&
+        timingSafeHexEqual(providedHash, entry.clientBindingHash) &&
+        (rawCode || rawError)
+      ) {
         entry.status = 'ready';
         if (rawCode) entry.code = rawCode;
         if (rawError) entry.error = rawError;
@@ -8595,57 +8704,11 @@ Answer the academic concept question clearly and step-by-step. Never discuss fil
     </style>
   </head>
   <body>
-    <div class="card">
+    <div id="oauth-cb-root" class="card" data-stored-relay="${storedInRelay ? 'true' : 'false'}">
       <strong id="title">${rawError ? 'Google Sign-In Failed' : 'Google Sign-In Complete'}</strong>
       <p id="status">${rawError ? 'You can close this window and try again.' : 'Returning you to AutoQuiz Pro. You can close this window.'}</p>
     </div>
-    <script>
-      (function () {
-        var payload = {
-          type: 'SUPABASE_OAUTH_CALLBACK',
-          search: window.location.search || '',
-          hash: window.location.hash || ''
-        };
-        var sent = false;
-        try {
-          if (window.opener && !window.opener.closed) {
-            window.opener.postMessage(payload, window.location.origin);
-            sent = true;
-          }
-        } catch (err) {}
-        try {
-          if (typeof BroadcastChannel !== 'undefined') {
-            var ch = new BroadcastChannel('supabase_oauth_callback');
-            ch.postMessage(payload);
-            ch.close();
-            sent = true;
-          }
-        } catch (err) {}
-        try {
-          localStorage.setItem('__supabase_oauth_cb__', JSON.stringify({
-            type: payload.type,
-            search: payload.search,
-            hash: payload.hash,
-            ts: Date.now()
-          }));
-          sent = true;
-        } catch (err) {}
-
-        var isPopup = Boolean(
-          ${storedInRelay ? 'true' : 'false'} ||
-          window.name === 'supabase_google_oauth' ||
-          window.opener
-        );
-        if (isPopup || sent) {
-          try { window.close(); } catch (err) {}
-          setTimeout(function () {
-            try { window.close(); } catch (err) {}
-          }, 250);
-          return;
-        }
-        window.location.replace('/' + (window.location.search || '') + (window.location.hash || ''));
-      })();
-    </script>
+    <script src="/auth/callback.js"></script>
   </body>
 </html>`);
   });

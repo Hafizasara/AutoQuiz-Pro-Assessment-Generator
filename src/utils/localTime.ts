@@ -56,11 +56,3 @@ export function formatUtcToLocal(
     return parsed.toLocaleString();
   }
 }
-
-export function getBrowserTimeZone(): string | undefined {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-  } catch {
-    return undefined;
-  }
-}
