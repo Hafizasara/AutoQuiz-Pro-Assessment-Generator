@@ -90,7 +90,7 @@ interface StudentPortalProps {
   onOfficialAttemptActiveChange: (active: boolean) => void;
   onStartOfficialAttempt: (asmt: Assessment) => QuizAttempt | null;
   onSaveOfficialDraft: (attemptId: string, answers: Record<string, string>, elapsedSec: number) => void;
-  onSubmitAttemptPayload: (payload: SharedQuizSubmitPayload & { courseId: string; moduleId?: string; assessmentId?: string }) => void;
+  onSubmitAttemptPayload: (payload: SharedQuizSubmitPayload & { courseId: string; moduleId?: string; assessmentId?: string; practiceToken?: string }) => void;
   onRecordProctoringEvent: (event: Omit<ProctoringEvent, 'id' | 'timestamp'>) => void;
   onRecordPdfDownload: () => void;
   onUpdateModuleAiContent: (
@@ -137,6 +137,7 @@ interface ActiveQuizSession {
   courseId: string;
   moduleId?: string;
   assessmentId?: string;
+  practiceToken?: string;
 }
 
 
@@ -696,6 +697,7 @@ export function StudentPortal({
             courseId: activeQuizSession.courseId,
             moduleId: activeQuizSession.moduleId,
             assessmentId: activeQuizSession.assessmentId,
+            practiceToken: activeQuizSession.practiceToken,
           });
         }}
         onExitAttempt={() => {
@@ -1207,6 +1209,7 @@ export function StudentPortal({
         const generatedBatch: QuestionItem[] = data.questions.map(
           (
             q: {
+              id?: string;
               type?: 'mcq' | 'short_answer';
               prompt: string;
               options?: string[];
@@ -1218,7 +1221,7 @@ export function StudentPortal({
             },
             idx: number
           ) => ({
-            id: `ai_prac_${stamp}_${idx}`,
+            id: typeof q.id === 'string' && q.id.trim() ? q.id.trim() : `ai_prac_${stamp}_${idx}`,
             universityId: university.id,
             courseId: activeCourse.id,
             moduleId: activeModule.id,
@@ -1256,6 +1259,7 @@ export function StudentPortal({
           initialAnswers: {},
           courseId: activeCourse.id,
           moduleId: activeModule.id,
+          practiceToken: typeof data.practiceToken === 'string' ? data.practiceToken : undefined,
         });
       } catch (err) {
         const isAbort = err instanceof Error && err.name === 'AbortError';

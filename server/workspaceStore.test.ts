@@ -11,6 +11,7 @@ import {
   saveWorkspaceDataToFile,
   type WorkspaceSession,
 } from './workspaceStore.js';
+import { signPracticeQuizToken } from './securityControls.js';
 
 const SUPER_ADMIN: WorkspaceSession = {
   uid: 'usr_super',
@@ -847,6 +848,318 @@ test('scopes teacher writes/deletes to assigned courses and blocks student cross
   assert.equal(store.attempts.length, 0);
   assert.deepEqual(store.studentNotifications.map((n) => n.id), ['not_other']);
   assert.equal(badStudentSync.appliedCount, 1); // only not_mine deleted
+});
+
+test('auto-consumes retake grants, allows authorized retakes past dueDate, enforces timeLimitMinutes, and blocks guessing exam questions via practice', () => {
+  const store = createEmptyWorkspaceData();
+  store.users.push({
+    uid: 'usr_stu_a',
+    email: 'student@ptut.test',
+    displayName: 'Ali',
+    role: 'student',
+    universityId: 'uni_a',
+    assignedCourseIds: ['crs_1'],
+    status: 'active',
+    activationStatus: 'active',
+  });
+  store.questions.push({
+    id: 'q_exam',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    status: 'approved',
+    poolScope: 'official',
+    type: 'mcq',
+    prompt: 'Exam Q',
+    options: ['A', 'B'],
+    correctAnswer: 'A',
+    marks: 5,
+  });
+  store.assessments.push(
+    {
+      id: 'asmt_past',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'published',
+      dueDate: '2020-01-01',
+      timeLimitMinutes: 10,
+      resultsReleased: false,
+      questionIds: ['q_exam'],
+    },
+    {
+      id: 'asmt_timed',
+      universityId: 'uni_a',
+      courseId: 'crs_1',
+      status: 'published',
+      dueDate: '2099-12-31',
+      timeLimitMinutes: 1,
+      resultsReleased: false,
+      questionIds: ['q_exam'],
+    }
+  );
+  store.attempts.push({
+    id: 'att_prior',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    assessmentId: 'asmt_past',
+    mode: 'official',
+    studentUid: 'usr_stu_a',
+    studentEmail: 'student@ptut.test',
+    submissionStatus: 'terminated',
+    scorePercent: 0,
+  });
+  store.reassessmentAuthorizations.push({
+    id: 'reauth_past',
+    universityId: 'uni_a',
+    assessmentId: 'asmt_past',
+    studentUid: 'usr_stu_a',
+    consumed: false,
+  });
+
+  // 1. One grant allows exactly ONE retake even past dueDate, and auto-consumes the grant server-side
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_retake_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_past',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            answers: { q_exam: 'A' },
+          },
+          {
+            id: 'att_retake_2',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_past',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            answers: { q_exam: 'A' },
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(store.reassessmentAuthorizations[0].consumed, true);
+  assert.equal(store.attempts.filter((a) => a.assessmentId === 'asmt_past').length, 2); // att_prior + att_retake_1 only
+  assert.equal(store.attempts.find((a) => a.id === 'att_retake_1')?.scorePercent, 100);
+
+  // 2. Practice attempt using an official exam question is blocked (cannot brute-force options)
+  const practiceGuess = mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_guess',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            mode: 'practice',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            questionIds: ['q_exam'],
+            answers: { q_exam: 'A' },
+            submissionStatus: 'graded',
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  assert.equal(practiceGuess.appliedCount, 0);
+
+  // 3. In-progress attempt started 1 hour ago on a 1-minute exam expires with 0% on submission
+  store.attempts.push({
+    id: 'att_timed_1',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    assessmentId: 'asmt_timed',
+    mode: 'official',
+    studentUid: 'usr_stu_a',
+    studentEmail: 'student@ptut.test',
+    submissionStatus: 'in_progress',
+    startedAtMs: Date.now() - 60 * 60 * 1000,
+    questionIds: ['q_exam'],
+    scorePercent: 0,
+  });
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_timed_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_timed',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            startedAtMs: Date.now(), // spoofed fresh timestamp ignored
+            submissionStatus: 'submitted',
+            answers: { q_exam: 'A' },
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  const timedAtt = store.attempts.find((a) => a.id === 'att_timed_1');
+  assert.equal(timedAtt?.submissionStatus, 'expired');
+  assert.equal(timedAtt?.scorePercent, 0);
+  assert.equal(timedAtt?.passed, false);
+});
+
+test('enforces 3-warning proctoring termination on manual submit and verifies AI practice scores via signed token', () => {
+  const store = createEmptyWorkspaceData();
+  store.users.push({
+    uid: 'usr_stu_a',
+    email: 'student@ptut.test',
+    displayName: 'Ali',
+    role: 'student',
+    universityId: 'uni_a',
+    assignedCourseIds: ['crs_1'],
+    status: 'active',
+    activationStatus: 'active',
+  });
+  store.questions.push({
+    id: 'q_exam',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    status: 'approved',
+    poolScope: 'official',
+    type: 'mcq',
+    prompt: 'Exam Q',
+    options: ['A', 'B'],
+    correctAnswer: 'A',
+    marks: 5,
+  });
+  store.assessments.push({
+    id: 'asmt_proc',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    status: 'published',
+    dueDate: '2099-12-31',
+    timeLimitMinutes: 30,
+    questionIds: ['q_exam'],
+  });
+  store.attempts.push({
+    id: 'att_proc_1',
+    universityId: 'uni_a',
+    courseId: 'crs_1',
+    assessmentId: 'asmt_proc',
+    mode: 'official',
+    studentUid: 'usr_stu_a',
+    studentEmail: 'student@ptut.test',
+    submissionStatus: 'in_progress',
+    startedAtMs: Date.now(),
+    questionIds: ['q_exam'],
+    scorePercent: 0,
+  });
+  store.proctoringEvents.push(
+    { id: 'pe_1', attemptId: 'att_proc_1', universityId: 'uni_a', studentUid: 'usr_stu_a', policyAction: 'warning_1' },
+    { id: 'pe_2', attemptId: 'att_proc_1', universityId: 'uni_a', studentUid: 'usr_stu_a', policyAction: 'warning_2' },
+    { id: 'pe_3', attemptId: 'att_proc_1', universityId: 'uni_a', studentUid: 'usr_stu_a', policyAction: 'warning_3_auto_submit' }
+  );
+
+  // 1. Student tries to bypass 3-strike termination with terminatedByProctoring: false
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_proc_1',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            assessmentId: 'asmt_proc',
+            mode: 'official',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            submissionStatus: 'submitted',
+            terminatedByProctoring: false,
+            answers: { q_exam: 'A' },
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  const procAtt = store.attempts.find((a) => a.id === 'att_proc_1');
+  assert.equal(procAtt?.submissionStatus, 'terminated');
+  assert.equal(procAtt?.terminatedByProctoring, true);
+  assert.equal(procAtt?.scorePercent, 0);
+  assert.equal(procAtt?.passed, false);
+
+  // 2. Unverified ephemeral practice attempt cannot forge 100% score
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_prac_forged',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            mode: 'practice',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            questionIds: ['ai_prac_fake_0'],
+            answers: { ai_prac_fake_0: 'A' },
+            scorePercent: 100,
+            passed: true,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  const forgedPrac = store.attempts.find((a) => a.id === 'att_prac_forged');
+  assert.equal(forgedPrac?.scorePercent, 0);
+  assert.equal(forgedPrac?.passed, false);
+
+  // 3. Signed AI practice token grades answers server-side and strips token before storage
+  const validToken = signPracticeQuizToken({
+    uid: 'usr_stu_a',
+    universityId: 'uni_a',
+    questions: [
+      { id: 'ai_prac_1_0', type: 'mcq', prompt: 'AI Q?', options: ['X', 'Y'], correctAnswer: 'X', marks: 5 },
+    ],
+  });
+  mergeWorkspaceSync(
+    store,
+    {
+      collections: {
+        attempts: [
+          {
+            id: 'att_prac_valid',
+            universityId: 'uni_a',
+            courseId: 'crs_1',
+            mode: 'practice',
+            studentUid: 'usr_stu_a',
+            studentEmail: 'student@ptut.test',
+            practiceToken: validToken,
+            answers: { ai_prac_1_0: 'X' },
+            scorePercent: 0, // ignored in favor of real server grade
+            passed: false,
+          },
+        ],
+      },
+    },
+    UNI_A_STUDENT
+  );
+  const validPrac = store.attempts.find((a) => a.id === 'att_prac_valid');
+  assert.equal(validPrac?.scorePercent, 100);
+  assert.equal(validPrac?.passed, true);
+  assert.equal((validPrac as Record<string, unknown>)?.practiceToken, undefined);
 });
 
 

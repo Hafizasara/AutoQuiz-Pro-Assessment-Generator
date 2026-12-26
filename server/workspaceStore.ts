@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type { QuestionItem } from '../src/types.js';
 import { evaluateQuestionAnswer } from '../src/utils/rubricGrader.js';
+import { verifyPracticeQuizToken } from './securityControls.js';
 
 export type WorkspaceRole = 'super_admin' | 'university_admin' | 'teacher' | 'student';
 
@@ -727,7 +728,7 @@ function canWriteRecord(
     if (existing) {
       if (!matchesTenant(existing, uniId)) return false;
       if (existing.studentUid !== uid && norm(existing.studentEmail) !== email) return false;
-      const lockedStatuses = new Set(['submitted', 'awaiting_review', 'graded', 'terminated']);
+      const lockedStatuses = new Set(['submitted', 'awaiting_review', 'graded', 'expired', 'terminated']);
       if (existing.mode === 'official' && lockedStatuses.has(norm(existing.submissionStatus))) {
         return false;
       }
@@ -751,6 +752,26 @@ function canWriteRecord(
         ? store.assessments.find((a) => matchesTenant(a, uniId) && getRecordId('assessments', a) === asmtId)
         : undefined;
 
+      // Preserve server-controlled flags so students cannot forge reopened or startedAtMs
+      if (existing) {
+        if (existing.reopened !== undefined) incoming.reopened = existing.reopened;
+        else delete incoming.reopened;
+        if (existing.reassessmentGrantId !== undefined) {
+          incoming.reassessmentGrantId = existing.reassessmentGrantId;
+        } else {
+          delete incoming.reassessmentGrantId;
+        }
+        if (typeof existing.startedAtMs === 'number' && Number.isFinite(existing.startedAtMs)) {
+          incoming.startedAtMs = existing.startedAtMs;
+        } else {
+          incoming.startedAtMs = Date.now();
+        }
+      } else {
+        delete incoming.reopened;
+        delete incoming.reassessmentGrantId;
+        incoming.startedAtMs = Date.now();
+      }
+
       if (!existing && store) {
         if (!asmtId || !asmt) {
           return false;
@@ -766,560 +787,680 @@ function canWriteRecord(
         if (isFutureStartTime(asmt.startTime)) {
           return false;
         }
-        if (isPastDueDate(asmt.dueDate, 60_000)) {
-          return false;
-        }
-        if (asmtId) {
-          const hasPriorOfficial = store.attempts.some(
-            (att) =>
-              matchesTenant(att, uniId) &&
-              att.mode === 'official' &&
-              att.assessmentId === asmtId &&
-              (att.studentUid === uid || norm(att.studentEmail) === email) &&
-              getRecordId('attempts', att) !== getRecordId('attempts', incoming)
+          const unusedGrant = store.reassessmentAuthorizations.find(
+            (r) =>
+              matchesTenant(r, uniId) &&
+              r.assessmentId === asmtId &&
+              r.studentUid === uid &&
+              !r.consumed
           );
-          if (hasPriorOfficial) {
-            const hasUnusedGrant = store.reassessmentAuthorizations.some(
-              (r) =>
-                matchesTenant(r, uniId) &&
-                r.assessmentId === asmtId &&
-                r.studentUid === uid &&
-                !r.consumed
+          // Teacher-authorized retake is allowed even after dueDate
+          if (isPastDueDate(asmt.dueDate, 60_000) && !unusedGrant) {
+            return false;
+          }
+            const hasPriorOfficial = store.attempts.some(
+              (att) =>
+                matchesTenant(att, uniId) &&
+                att.mode === 'official' &&
+                att.assessmentId === asmtId &&
+                (att.studentUid === uid || norm(att.studentEmail) === email) &&
+                getRecordId('attempts', att) !== getRecordId('attempts', incoming)
             );
-            if (!hasUnusedGrant) return false;
+            if (hasPriorOfficial) {
+              if (!unusedGrant) return false;
+              // Auto-consume the grant server-side so one grant cannot be reused for multiple attempts
+              unusedGrant.consumed = true;
+              unusedGrant.consumedAttemptId = getRecordId('attempts', incoming);
+              incoming.reassessmentGrantId = getRecordId('reassessmentAuthorizations', unusedGrant);
+            } else if (unusedGrant && isPastDueDate(asmt.dueDate, 60_000)) {
+              unusedGrant.consumed = true;
+              unusedGrant.consumedAttemptId = getRecordId('attempts', incoming);
+              incoming.reassessmentGrantId = getRecordId('reassessmentAuthorizations', unusedGrant);
+            }
           }
-        }
-      }
 
-      const nextStatus = norm(incoming.submissionStatus);
-      const isFinalizing = ['submitted', 'awaiting_review', 'graded', 'terminated'].includes(nextStatus);
-      if (isFinalizing && store) {
-        // Reject late submissions past dueDate (5 min grace for in-flight auto-submit)
-        if (asmt && isPastDueDate(asmt.dueDate, 5 * 60_000)) {
-          return false;
-        }
-        const answers =
-          incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
-            ? (incoming.answers as Record<string, string>)
-            : {};
-        const qids = Array.isArray(incoming.questionIds)
-          ? (incoming.questionIds.filter((x): x is string => typeof x === 'string') as string[])
-          : Array.isArray(existing?.questionIds)
-            ? (existing.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+          const nextStatus = norm(incoming.submissionStatus);
+          const isFinalizing = ['submitted', 'awaiting_review', 'graded', 'terminated'].includes(nextStatus);
+          if (isFinalizing && store) {
+              const isReopenedOrGranted =
+                existing?.reopened === true ||
+                typeof existing?.reassessmentGrantId === 'string' ||
+                typeof incoming.reassessmentGrantId === 'string';
+              // Reject late submissions past dueDate unless authorized by reopen/reassessment grant
+              if (asmt && isPastDueDate(asmt.dueDate, 5 * 60_000) && !isReopenedOrGranted) {
+                return false;
+              }
+              const timeLimitMin =
+                typeof asmt?.timeLimitMinutes === 'number' && Number.isFinite(asmt.timeLimitMinutes)
+                  ? asmt.timeLimitMinutes
+                  : 0;
+              const startedMs =
+                typeof incoming.startedAtMs === 'number' && Number.isFinite(incoming.startedAtMs)
+                  ? incoming.startedAtMs
+                  : Date.now();
+              const isExpiredByTimeLimit =
+                timeLimitMin > 0 && Date.now() - startedMs > timeLimitMin * 60_000 + 90_000;
+              const answers =
+                incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
+                  ? (incoming.answers as Record<string, string>)
+                  : {};
+              const qids = Array.isArray(incoming.questionIds)
+                ? (incoming.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+                : Array.isArray(existing?.questionIds)
+                  ? (existing.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+                  : [];
+              const authoritativeQids =
+                Array.isArray(asmt?.questionIds) && asmt.questionIds.length > 0
+                  ? (asmt.questionIds.filter((x): x is string => typeof x === 'string') as string[])
+                  : qids;
+              let totalMarks = 0;
+              let awardedMarks = 0;
+              let correctCount = 0;
+              let pendingReviewCount = 0;
+              const details: Record<string, { scoreRatio: number; status: 'graded' | 'pending_review'; note: string }> = {};
+
+              for (const qid of authoritativeQids) {
+                const qRec = store.questions.find(
+                  (q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid
+                ) as unknown as QuestionItem | undefined;
+                if (!qRec) continue;
+                const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
+                totalMarks += qMarks;
+                const rawAns = typeof answers[qid] === 'string' ? answers[qid] : '';
+                const evalRes = evaluateQuestionAnswer(qRec, rawAns, { isOfficialSubmission: true });
+                awardedMarks += evalRes.awardedMarks;
+                if (evalRes.status === 'pending_review') {
+                  pendingReviewCount += 1;
+                } else if (evalRes.scoreRatio >= 0.999) {
+                  correctCount += 1;
+                }
+                details[qid] = {
+                  scoreRatio: evalRes.scoreRatio,
+                  status: evalRes.status,
+                  note: evalRes.note,
+                };
+              }
+
+              const attId = getRecordId('attempts', incoming);
+              const loggedWarnings =
+                existing?.reopened === true
+                  ? 0
+                  : store.proctoringEvents.filter(
+                      (evt) =>
+                        matchesTenant(evt, uniId) &&
+                        evt.attemptId === attId &&
+                        norm(evt.policyAction) !== 'logged'
+                    ).length;
+              const hasThreeStrikeEvent =
+                existing?.reopened !== true &&
+                store.proctoringEvents.some(
+                  (evt) =>
+                    matchesTenant(evt, uniId) &&
+                    evt.attemptId === attId &&
+                    norm(evt.policyAction) === 'warning_3_auto_submit'
+                );
+              const isTerminated =
+                Boolean(incoming.terminatedByProctoring) ||
+                (existing?.reopened !== true && Boolean(existing?.terminatedByProctoring)) ||
+                nextStatus === 'terminated' ||
+                hasThreeStrikeEvent ||
+                loggedWarnings >= 3;
+              if (isTerminated) {
+                incoming.terminatedByProctoring = true;
+                incoming.warningCount = Math.max(Number(incoming.warningCount || 0), loggedWarnings, 3);
+              }
+              const isZeroed = isTerminated || isExpiredByTimeLimit;
+              const scorePercent =
+              isZeroed || totalMarks <= 0 ? 0 : Math.round((awardedMarks / totalMarks) * 100);
+              incoming.questionIds = authoritativeQids;
+              incoming.totalQuestions = authoritativeQids.length;
+              incoming.totalMarks = totalMarks;
+              incoming.awardedMarks = isZeroed ? 0 : Math.round(awardedMarks * 100) / 100;
+              incoming.correctCount = isZeroed ? 0 : correctCount;
+              incoming.scorePercent = scorePercent;
+              incoming.passed = !isZeroed && scorePercent >= 50;
+              incoming.pendingReviewCount = isZeroed ? 0 : pendingReviewCount;
+              incoming.questionGradingDetails = details;
+              incoming.submissionStatus = isTerminated
+                ? 'terminated'
+          : isExpiredByTimeLimit
+                ? 'expired'
+                : pendingReviewCount > 0
+                  ? 'awaiting_review'
+                  : 'graded';
+              delete incoming.teacherFeedback;
+              delete incoming.reopened;
+            } else if (!isFinalizing) {
+              // In-progress drafts cannot pre-seed scores
+              incoming.scorePercent = 0;
+              incoming.passed = false;
+              incoming.correctCount = 0;
+              incoming.awardedMarks = 0;
+            }
+            return true;
+          }
+
+          // Practice attempt: normalize mode and verify/grade server-side
+          incoming.mode = 'practice';
+          incoming.attemptMode = 'SELF_PRACTICE';
+          const rawPracticeToken = typeof incoming.practiceToken === 'string' ? incoming.practiceToken.trim() : '';
+          delete incoming.practiceToken;
+
+          const answers =
+            incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
+              ? (incoming.answers as Record<string, string>)
+              : {};
+          const qids = Array.isArray(incoming.questionIds)
+            ? incoming.questionIds.filter((x): x is string => typeof x === 'string')
             : [];
-        const authoritativeQids =
-          Array.isArray(asmt?.questionIds) && asmt.questionIds.length > 0
-            ? (asmt.questionIds.filter((x): x is string => typeof x === 'string') as string[])
-            : qids;
-        let totalMarks = 0;
-        let awardedMarks = 0;
-        let correctCount = 0;
-        let pendingReviewCount = 0;
-        const details: Record<string, { scoreRatio: number; status: 'graded' | 'pending_review'; note: string }> = {};
 
-        for (const qid of authoritativeQids) {
-          const qRec = store.questions.find(
-            (q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid
-          ) as unknown as QuestionItem | undefined;
-          if (!qRec) continue;
-          const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
-          totalMarks += qMarks;
-          const rawAns = typeof answers[qid] === 'string' ? answers[qid] : '';
-          const evalRes = evaluateQuestionAnswer(qRec, rawAns, { isOfficialSubmission: true });
-          awardedMarks += evalRes.awardedMarks;
-          if (evalRes.status === 'pending_review') {
-            pendingReviewCount += 1;
-          } else if (evalRes.scoreRatio >= 0.999) {
-            correctCount += 1;
+          if (store && qids.length > 0) {
+            const matchedQs = qids
+              .map((qid) =>
+                store.questions.find((q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid) as
+                | (QuestionItem & AnyRecord)
+                | undefined
+              )
+              .filter((q): q is QuestionItem & AnyRecord => Boolean(q));
+
+            if (matchedQs.length > 0) {
+              const unreleasedOfficialQids = new Set<string>();
+              for (const a of store.assessments) {
+                if (!matchesTenant(a, uniId)) continue;
+                if (!a.resultsReleased || a.showAnswerKeyOnRelease === false) {
+                  const aQids = Array.isArray(a.questionIds) ? a.questionIds : [];
+                  for (const qid of aQids) {
+                    if (typeof qid === 'string' && qid.trim()) unreleasedOfficialQids.add(qid.trim());
+                  }
+                }
+              }
+              for (const qRec of matchedQs) {
+                const scope = norm(qRec.poolScope);
+                if (scope === 'official' || unreleasedOfficialQids.has(qRec.id)) {
+                  return false;
+                }
+              }
+            }
+
+            if (matchedQs.length > 0 && matchedQs.length === qids.length) {
+              let totalMarks = 0;
+              let awardedMarks = 0;
+              let correctCount = 0;
+              for (const qRec of matchedQs) {
+                const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
+                totalMarks += qMarks;
+                const rawAns = typeof answers[qRec.id] === 'string' ? answers[qRec.id] : '';
+                const evalRes = evaluateQuestionAnswer(qRec, rawAns);
+                awardedMarks += evalRes.awardedMarks;
+                if (evalRes.scoreRatio >= 0.999) correctCount += 1;
+              }
+              const pct = totalMarks > 0 ? Math.round((awardedMarks / totalMarks) * 100) : 0;
+              incoming.scorePercent = pct;
+              incoming.passed = pct >= 75;
+              incoming.correctCount = correctCount;
+              incoming.totalQuestions = matchedQs.length;
+              return true;
+            }
           }
-          details[qid] = {
-            scoreRatio: evalRes.scoreRatio,
-            status: evalRes.status,
-            note: evalRes.note,
-          };
+
+          const verifiedPractice = rawPracticeToken ? verifyPracticeQuizToken(rawPracticeToken) : null;
+          if (
+            verifiedPractice &&
+            verifiedPractice.uid === uid &&
+            verifiedPractice.universityId === uniId &&
+            verifiedPractice.questions.length > 0
+          ) {
+            let totalMarks = 0;
+            let awardedMarks = 0;
+            let correctCount = 0;
+            for (const qSnap of verifiedPractice.questions) {
+              const qMarks = typeof qSnap.marks === 'number' && Number.isFinite(qSnap.marks) ? qSnap.marks : 5;
+              totalMarks += qMarks;
+              const rawAns = typeof answers[qSnap.id] === 'string' ? answers[qSnap.id] : '';
+              const evalRes = evaluateQuestionAnswer(
+                {
+                  id: qSnap.id,
+                  type: qSnap.type,
+                  prompt: qSnap.prompt,
+                  correctAnswer: qSnap.correctAnswer,
+                  marks: qMarks,
+                },
+                rawAns
+              );
+              awardedMarks += evalRes.awardedMarks;
+              if (evalRes.scoreRatio >= 0.999) correctCount += 1;
+            }
+            const pct = totalMarks > 0 ? Math.round((awardedMarks / totalMarks) * 100) : 0;
+            incoming.questionIds = verifiedPractice.questions.map((q) => q.id);
+            incoming.scorePercent = pct;
+            incoming.passed = pct >= 75;
+            incoming.correctCount = correctCount;
+            incoming.totalQuestions = verifiedPractice.questions.length;
+            return true;
+          }
+
+          // Unverified/ephemeral practice payload without bank questions or server-signed token cannot claim a passing score
+          incoming.scorePercent = 0;
+          incoming.passed = false;
+          incoming.correctCount = 0;
+          incoming.awardedMarks = 0;
+          return true;
         }
-
-        const isTerminated = Boolean(incoming.terminatedByProctoring) || nextStatus === 'terminated';
-        const scorePercent =
-          isTerminated || totalMarks <= 0 ? 0 : Math.round((awardedMarks / totalMarks) * 100);
-        incoming.questionIds = authoritativeQids;
-        incoming.totalQuestions = authoritativeQids.length;
-        incoming.totalMarks = totalMarks;
-        incoming.awardedMarks = isTerminated ? 0 : Math.round(awardedMarks * 100) / 100;
-        incoming.correctCount = isTerminated ? 0 : correctCount;
-        incoming.scorePercent = scorePercent;
-        incoming.passed = !isTerminated && scorePercent >= 50;
-        incoming.pendingReviewCount = pendingReviewCount;
-        incoming.questionGradingDetails = details;
-        incoming.submissionStatus = isTerminated
-          ? 'terminated'
-          : pendingReviewCount > 0
-            ? 'awaiting_review'
-            : 'graded';
-        delete incoming.teacherFeedback;
-        delete incoming.reopened;
-      } else if (!isFinalizing) {
-        // In-progress drafts cannot pre-seed scores
-        incoming.scorePercent = 0;
-        incoming.passed = false;
-        incoming.correctCount = 0;
-        incoming.awardedMarks = 0;
-      }
-      return true;
-    }
-
-    // Practice attempt: normalize mode and grade bank questions server-side when present
-    incoming.mode = 'practice';
-    incoming.attemptMode = 'SELF_PRACTICE';
-    if (store && Array.isArray(incoming.questionIds) && incoming.questionIds.length > 0) {
-      const answers =
-        incoming.answers && typeof incoming.answers === 'object' && !Array.isArray(incoming.answers)
-          ? (incoming.answers as Record<string, string>)
-          : {};
-      const qids = incoming.questionIds.filter((x): x is string => typeof x === 'string');
-      const matchedQs = qids
-        .map((qid) =>
-          store.questions.find((q) => matchesTenant(q, uniId) && getRecordId('questions', q) === qid) as
-            | (QuestionItem & AnyRecord)
-            | undefined
-        )
-        .filter((q): q is QuestionItem & AnyRecord => Boolean(q));
-      if (matchedQs.length > 0 && matchedQs.length === qids.length) {
-        let totalMarks = 0;
-        let awardedMarks = 0;
-        let correctCount = 0;
-        for (const qRec of matchedQs) {
-          const qMarks = typeof qRec.marks === 'number' && Number.isFinite(qRec.marks) ? qRec.marks : 5;
-          totalMarks += qMarks;
-          const rawAns = typeof answers[qRec.id] === 'string' ? answers[qRec.id] : '';
-          const evalRes = evaluateQuestionAnswer(qRec, rawAns);
-          awardedMarks += evalRes.awardedMarks;
-          if (evalRes.scoreRatio >= 0.999) correctCount += 1;
+        if (key === 'reassessmentAuthorizations') {
+          if (!existing || !matchesTenant(existing, uniId)) return false;
+          if (existing.studentUid !== uid) return false;
+          // Students can only mark an existing grant for themselves as consumed (cannot forge or un-consume)
+          incoming.universityId = existing.universityId;
+          incoming.assessmentId = existing.assessmentId;
+          incoming.studentUid = existing.studentUid;
+          incoming.studentName = existing.studentName;
+          incoming.authorizedByUid = existing.authorizedByUid;
+          incoming.authorizedByName = existing.authorizedByName;
+          incoming.reason = existing.reason;
+          incoming.createdAt = existing.createdAt;
+          incoming.consumed = true;
+          return true;
         }
-        const pct = totalMarks > 0 ? Math.round((awardedMarks / totalMarks) * 100) : 0;
-        incoming.scorePercent = pct;
-        incoming.passed = pct >= 75;
-        incoming.correctCount = correctCount;
-        incoming.totalQuestions = matchedQs.length;
+        if (key === 'proctoringEvents') {
+          if (!matchesTenant(incoming, uniId)) return false;
+          if (existing && (!matchesTenant(existing, uniId) || (existing.studentUid !== uid && norm(existing.studentEmail) !== email))) {
+            return false;
+          }
+          return incoming.studentUid === uid || norm(incoming.studentEmail) === email;
+        }
+        if (key === 'emailLogs') {
+          if (existing) return false;
+          return norm(incoming.recipient) === email;
+        }
+        if (key === 'tickets') {
+          if (existing && (!matchesTenant(existing, uniId) || norm(existing.submitterEmail) !== email)) return false;
+          return matchesTenant(incoming, uniId) && norm(incoming.submitterEmail) === email;
+        }
+        if (key === 'auditLogs') {
+          if (existing && (!matchesTenant(existing, uniId) || norm(existing.actorEmail) !== email)) return false;
+          return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
+        }
+        if (key === 'aiLogs') {
+          if (existing && (!matchesTenant(existing, uniId) || (existing.actorUid !== uid && norm(existing.actorName) !== email))) {
+            return false;
+          }
+          return matchesTenant(incoming, uniId) && (incoming.actorUid === uid || norm(incoming.actorName) === email);
+        }
+        if (existing && existing.universityId && existing.universityId !== uniId) return false;
+        return matchesTenant(incoming, uniId);
       }
-    }
-    return true;
-  }
-  if (key === 'reassessmentAuthorizations') {
-    if (!existing || !matchesTenant(existing, uniId)) return false;
-    if (existing.studentUid !== uid) return false;
-    // Students can only mark an existing grant for themselves as consumed (cannot forge or un-consume)
-    incoming.universityId = existing.universityId;
-    incoming.assessmentId = existing.assessmentId;
-    incoming.studentUid = existing.studentUid;
-    incoming.studentName = existing.studentName;
-    incoming.authorizedByUid = existing.authorizedByUid;
-    incoming.authorizedByName = existing.authorizedByName;
-    incoming.reason = existing.reason;
-    incoming.createdAt = existing.createdAt;
-    incoming.consumed = true;
-    return true;
-  }
-  if (key === 'proctoringEvents') {
-    if (!matchesTenant(incoming, uniId)) return false;
-    if (existing && (!matchesTenant(existing, uniId) || (existing.studentUid !== uid && norm(existing.studentEmail) !== email))) {
-      return false;
-    }
-    return incoming.studentUid === uid || norm(incoming.studentEmail) === email;
-  }
-  if (key === 'emailLogs') {
-    if (existing) return false;
-    return norm(incoming.recipient) === email;
-  }
-  if (key === 'tickets') {
-    if (existing && (!matchesTenant(existing, uniId) || norm(existing.submitterEmail) !== email)) return false;
-    return matchesTenant(incoming, uniId) && norm(incoming.submitterEmail) === email;
-  }
-  if (key === 'auditLogs') {
-    if (existing && (!matchesTenant(existing, uniId) || norm(existing.actorEmail) !== email)) return false;
-    return matchesTenant(incoming, uniId) && norm(incoming.actorEmail) === email;
-  }
-  if (key === 'aiLogs') {
-    if (existing && (!matchesTenant(existing, uniId) || (existing.actorUid !== uid && norm(existing.actorName) !== email))) {
-      return false;
-    }
-    return matchesTenant(incoming, uniId) && (incoming.actorUid === uid || norm(incoming.actorName) === email);
-  }
-  if (existing && existing.universityId && existing.universityId !== uniId) return false;
-  return matchesTenant(incoming, uniId);
-}
 
-function canDeleteRecord(
-  key: WorkspaceArrayKey,
-  existing: AnyRecord,
-  session: WorkspaceSession,
-  store?: WorkspaceData
-): boolean {
-  if (session.role === 'super_admin') return true;
-  const uniId = session.universityId;
-  const uid = session.uid;
-  const email = norm(session.email);
-  if (session.role === 'university_admin') {
-    if (!UNI_ADMIN_WRITABLE_ARRAYS.has(key)) return false;
-    if (key === 'universities' || key === 'users' || key === 'auditLogs' || key === 'billing') return false;
-    return matchesTenant(existing, uniId);
-  }
-  if (session.role === 'teacher') {
-    if (!['modules', 'materials', 'questions', 'assessments', 'teacherNotifications'].includes(key)) return false;
-    if (!matchesTenant(existing, uniId)) return false;
-    if (key === 'teacherNotifications') return true;
-    const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
-    const cid = typeof existing.courseId === 'string' ? existing.courseId.trim() : '';
-    if (cid) return assignedCourses.has(cid);
-    return assignedCourses.size === 0;
-  }
-  if (session.role === 'student') {
-    if (key !== 'studentNotifications') return false;
-    return matchesTenant(existing, uniId) && (!existing.studentUid || existing.studentUid === uid);
-  }
-  return false;
-}
+      function canDeleteRecord(
+        key: WorkspaceArrayKey,
+        existing: AnyRecord,
+        session: WorkspaceSession,
+        store?: WorkspaceData
+      ): boolean {
+        if (session.role === 'super_admin') return true;
+        const uniId = session.universityId;
+        const uid = session.uid;
+        const email = norm(session.email);
+        if (session.role === 'university_admin') {
+          if (!UNI_ADMIN_WRITABLE_ARRAYS.has(key)) return false;
+          if (key === 'universities' || key === 'users' || key === 'auditLogs' || key === 'billing') return false;
+          return matchesTenant(existing, uniId);
+        }
+        if (session.role === 'teacher') {
+          if (!['modules', 'materials', 'questions', 'assessments', 'teacherNotifications'].includes(key)) return false;
+          if (!matchesTenant(existing, uniId)) return false;
+          if (key === 'teacherNotifications') return true;
+          const assignedCourses = getUserAssignedCourseIds(store, uid, email, uniId);
+          const cid = typeof existing.courseId === 'string' ? existing.courseId.trim() : '';
+          if (cid) return assignedCourses.has(cid);
+          return assignedCourses.size === 0;
+        }
+        if (session.role === 'student') {
+          if (key !== 'studentNotifications') return false;
+          return matchesTenant(existing, uniId) && (!existing.studentUid || existing.studentUid === uid);
+        }
+        return false;
+      }
 
-function propagateDenormalizedEdits(
-  store: WorkspaceData,
-  key: WorkspaceArrayKey,
-  prev: AnyRecord | undefined,
-  next: AnyRecord
-): boolean {
-  if (!prev) return false;
-  let propagated = false;
-  const id = getRecordId(key, next);
-  if (!id) return false;
+      function propagateDenormalizedEdits(
+        store: WorkspaceData,
+        key: WorkspaceArrayKey,
+        prev: AnyRecord | undefined,
+        next: AnyRecord
+      ): boolean {
+        if (!prev) return false;
+        let propagated = false;
+        const id = getRecordId(key, next);
+        if (!id) return false;
 
-  if (key === 'users') {
-    const prevName = typeof prev.displayName === 'string' ? prev.displayName.trim() : '';
-    const nextName = typeof next.displayName === 'string' ? next.displayName.trim() : '';
-    const prevEmail = norm(prev.email);
-    const nextEmailRaw = typeof next.email === 'string' ? next.email.trim() : '';
-    const nextEmailNorm = norm(nextEmailRaw);
-    const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
-    const nameChanged = Boolean(nextName) && nextName !== prevName;
-    const emailChanged = Boolean(nextEmailNorm) && nextEmailNorm !== prevEmail;
+        if (key === 'users') {
+          const prevName = typeof prev.displayName === 'string' ? prev.displayName.trim() : '';
+          const nextName = typeof next.displayName === 'string' ? next.displayName.trim() : '';
+          const prevEmail = norm(prev.email);
+          const nextEmailRaw = typeof next.email === 'string' ? next.email.trim() : '';
+          const nextEmailNorm = norm(nextEmailRaw);
+          const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
+          const nameChanged = Boolean(nextName) && nextName !== prevName;
+          const emailChanged = Boolean(nextEmailNorm) && nextEmailNorm !== prevEmail;
 
-    if (nameChanged || emailChanged) {
-      if (nameChanged) {
-        for (const c of store.courses) {
-          if (c.teacherUid === id && c.teacherName !== nextName) {
-            c.teacherName = nextName;
-            propagated = true;
+          if (nameChanged || emailChanged) {
+            if (nameChanged) {
+              for (const c of store.courses) {
+                if (c.teacherUid === id && c.teacherName !== nextName) {
+                  c.teacherName = nextName;
+                  propagated = true;
+                }
+              }
+              for (const mat of store.materials) {
+                if (mat.uploadedByUid === id && mat.uploaderName !== nextName) {
+                  mat.uploaderName = nextName;
+                  propagated = true;
+                }
+              }
+            }
+            for (const a of store.attempts) {
+              const matchesUser =
+                a.studentUid === id ||
+                (Boolean(prevEmail) && matchesTenant(a, uniId) && norm(a.studentEmail) === prevEmail);
+              if (!matchesUser) continue;
+              if (nameChanged && a.studentName !== nextName) {
+                a.studentName = nextName;
+                propagated = true;
+              }
+              if (emailChanged && a.studentEmail !== nextEmailRaw) {
+                a.studentEmail = nextEmailRaw;
+                propagated = true;
+              }
+            }
+            if (nameChanged) {
+              for (const evt of store.proctoringEvents) {
+                if (evt.studentUid === id && evt.studentName !== nextName) {
+                  evt.studentName = nextName;
+                  propagated = true;
+                }
+              }
+              for (const r of store.reassessmentAuthorizations) {
+                if (r.studentUid === id && r.studentName !== nextName) {
+                  r.studentName = nextName;
+                  propagated = true;
+                }
+                if (r.authorizedByUid === id && r.authorizedByName !== nextName) {
+                  r.authorizedByName = nextName;
+                  propagated = true;
+                }
+              }
+              for (const log of store.aiLogs) {
+                if (log.teacherUid === id && log.teacherName !== nextName) {
+                  log.teacherName = nextName;
+                  propagated = true;
+                }
+                if (log.actorUid === id && log.actorName !== nextName) {
+                  log.actorName = nextName;
+                  propagated = true;
+                }
+              }
+            }
+            for (const inv of store.teacherInvitations) {
+              const matchesInv =
+                inv.teacherUid === id ||
+                (Boolean(prevEmail) && matchesTenant(inv, uniId) && norm(inv.email) === prevEmail);
+              if (!matchesInv) continue;
+              if (nameChanged && inv.teacherName !== nextName) {
+                inv.teacherName = nextName;
+                propagated = true;
+              }
+              if (emailChanged && inv.email !== nextEmailRaw) {
+                inv.email = nextEmailRaw;
+                propagated = true;
+              }
+            }
+            for (const intake of store.applicantIntakes) {
+              const matchesIntake =
+                Boolean(prevEmail) && matchesTenant(intake, uniId) && norm(intake.email) === prevEmail;
+              if (!matchesIntake) continue;
+              if (nameChanged && intake.fullName !== nextName) {
+                intake.fullName = nextName;
+                propagated = true;
+              }
+              if (emailChanged && intake.email !== nextEmailRaw) {
+                intake.email = nextEmailRaw;
+                propagated = true;
+              }
+            }
+          }
+        } else if (key === 'universities') {
+          const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
+          const nextName = typeof next.name === 'string' ? next.name.trim() : '';
+          if (nextName && nextName !== prevName) {
+            for (const tx of store.billing) {
+              if (tx.universityId === id && tx.universityName !== nextName) {
+                tx.universityName = nextName;
+                propagated = true;
+              }
+            }
+            for (const t of store.tickets) {
+              if (t.universityId === id && t.universityName !== nextName) {
+                t.universityName = nextName;
+                propagated = true;
+              }
+            }
+            for (const log of store.aiLogs) {
+              if (log.universityId === id && norm(log.universityName) === norm(prevName) && log.universityName !== nextName) {
+                log.universityName = nextName;
+                propagated = true;
+              }
+            }
+            if (prevName) {
+              for (const job of store.jobs) {
+                if (norm(job.universityName) === norm(prevName) && job.universityName !== nextName) {
+                  job.universityName = nextName;
+                  propagated = true;
+                }
+              }
+              for (const app of store.uniApplications) {
+                if (norm(app.universityName) === norm(prevName) && app.universityName !== nextName) {
+                  app.universityName = nextName;
+                  propagated = true;
+                }
+              }
+            }
+          }
+        } else if (key === 'courses') {
+          const prevCode = typeof prev.code === 'string' ? prev.code.trim() : '';
+          const nextCode = typeof next.code === 'string' ? next.code.trim() : '';
+          if (nextCode && nextCode !== prevCode) {
+            for (const log of store.aiLogs) {
+              if (log.courseId === id && log.courseCode !== nextCode) {
+                log.courseCode = nextCode;
+                propagated = true;
+              }
+            }
+            for (const exp of store.exportHistory) {
+              if (exp.courseId === id && exp.courseCode !== nextCode) {
+                exp.courseCode = nextCode;
+                propagated = true;
+              }
+            }
+          }
+        } else if (key === 'departments') {
+          const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
+          const nextName = typeof next.name === 'string' ? next.name.trim() : '';
+          const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
+          if (prevName && nextName && nextName !== prevName) {
+            for (const intake of store.applicantIntakes) {
+              if (matchesTenant(intake, uniId) && norm(intake.departmentName) === norm(prevName)) {
+                intake.departmentName = nextName;
+                propagated = true;
+              }
+            }
           }
         }
-        for (const mat of store.materials) {
-          if (mat.uploadedByUid === id && mat.uploaderName !== nextName) {
-            mat.uploaderName = nextName;
-            propagated = true;
+
+        return propagated;
+      }
+
+      export function mergeWorkspaceSync(
+        store: WorkspaceData,
+        payload: WorkspaceSyncPayload,
+        session: WorkspaceSession
+      ): { changed: boolean; appliedCount: number } {
+        let changed = false;
+        let appliedCount = 0;
+
+        if (payload.collections && typeof payload.collections === 'object' && !Array.isArray(payload.collections)) {
+          const incomingCollections = payload.collections as Record<string, unknown>;
+          const updatedEntities: Array<{ key: WorkspaceArrayKey; prev: AnyRecord; next: AnyRecord }> = [];
+          for (const key of WORKSPACE_ARRAY_KEYS) {
+            const rawList = incomingCollections[key];
+            if (!Array.isArray(rawList)) continue;
+
+            const currentList = store[key];
+            const byId = new Map<string, AnyRecord>();
+            for (const item of currentList) {
+              const id = getRecordId(key, item);
+              if (id) byId.set(id, item);
+            }
+
+            let colChanged = false;
+            for (const rawItem of rawList.slice(0, MAX_ITEMS_PER_COLLECTION)) {
+              const rec = asRecord(rawItem);
+              if (!rec) continue;
+              const id = getRecordId(key, rec);
+              if (!id || id.length > 160) continue;
+
+              const existing = byId.get(id);
+              if (!canWriteRecord(key, rec, existing, session, store)) continue;
+
+              if (JSON.stringify(existing) !== JSON.stringify(rec)) {
+                if (existing && (key === 'users' || key === 'universities' || key === 'courses' || key === 'departments')) {
+                  updatedEntities.push({ key, prev: existing, next: rec });
+                }
+                byId.set(id, rec);
+                colChanged = true;
+                appliedCount += 1;
+              }
+            }
+
+            if (colChanged) {
+              store[key] = Array.from(byId.values()).slice(0, MAX_ITEMS_PER_COLLECTION);
+              changed = true;
+            }
+          }
+
+          for (const entry of updatedEntities) {
+            if (propagateDenormalizedEdits(store, entry.key, entry.prev, entry.next)) {
+              changed = true;
+            }
           }
         }
-      }
-      for (const a of store.attempts) {
-        const matchesUser =
-          a.studentUid === id ||
-          (Boolean(prevEmail) && matchesTenant(a, uniId) && norm(a.studentEmail) === prevEmail);
-        if (!matchesUser) continue;
-        if (nameChanged && a.studentName !== nextName) {
-          a.studentName = nextName;
-          propagated = true;
-        }
-        if (emailChanged && a.studentEmail !== nextEmailRaw) {
-          a.studentEmail = nextEmailRaw;
-          propagated = true;
-        }
-      }
-      if (nameChanged) {
-        for (const evt of store.proctoringEvents) {
-          if (evt.studentUid === id && evt.studentName !== nextName) {
-            evt.studentName = nextName;
-            propagated = true;
+
+        if (payload.deletedIds && typeof payload.deletedIds === 'object' && !Array.isArray(payload.deletedIds)) {
+          const incomingDeletes = payload.deletedIds as Record<string, unknown>;
+          for (const key of WORKSPACE_ARRAY_KEYS) {
+            const rawIds = incomingDeletes[key];
+            if (!Array.isArray(rawIds) || rawIds.length === 0) continue;
+            const toDelete = new Set(
+              rawIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 160)
+            );
+            if (toDelete.size === 0) continue;
+            const before = store[key].length;
+            store[key] = store[key].filter((rec) => {
+              const id = getRecordId(key, rec);
+              if (!toDelete.has(id)) return true;
+              return !canDeleteRecord(key, rec, session, store);
+            });
+            if (store[key].length !== before) {
+              changed = true;
+              appliedCount += before - store[key].length;
+            }
           }
         }
-        for (const r of store.reassessmentAuthorizations) {
-          if (r.studentUid === id && r.studentName !== nextName) {
-            r.studentName = nextName;
-            propagated = true;
-          }
-          if (r.authorizedByUid === id && r.authorizedByName !== nextName) {
-            r.authorizedByName = nextName;
-            propagated = true;
-          }
-        }
-        for (const log of store.aiLogs) {
-          if (log.teacherUid === id && log.teacherName !== nextName) {
-            log.teacherName = nextName;
-            propagated = true;
-          }
-          if (log.actorUid === id && log.actorName !== nextName) {
-            log.actorName = nextName;
-            propagated = true;
+
+        if (payload.aiPolicy !== undefined && (session.role === 'super_admin' || session.role === 'university_admin')) {
+          const rec = asRecord(payload.aiPolicy);
+          if (rec) {
+            const next =
+              session.role === 'super_admin'
+                ? rec
+                : { ...(store.aiPolicy || {}), tenantOverrides: rec.tenantOverrides ?? store.aiPolicy?.tenantOverrides };
+            if (JSON.stringify(store.aiPolicy) !== JSON.stringify(next)) {
+              store.aiPolicy = next;
+              changed = true;
+              appliedCount += 1;
+            }
           }
         }
-      }
-      for (const inv of store.teacherInvitations) {
-        const matchesInv =
-          inv.teacherUid === id ||
-          (Boolean(prevEmail) && matchesTenant(inv, uniId) && norm(inv.email) === prevEmail);
-        if (!matchesInv) continue;
-        if (nameChanged && inv.teacherName !== nextName) {
-          inv.teacherName = nextName;
-          propagated = true;
-        }
-        if (emailChanged && inv.email !== nextEmailRaw) {
-          inv.email = nextEmailRaw;
-          propagated = true;
-        }
-      }
-      for (const intake of store.applicantIntakes) {
-        const matchesIntake =
-          Boolean(prevEmail) && matchesTenant(intake, uniId) && norm(intake.email) === prevEmail;
-        if (!matchesIntake) continue;
-        if (nameChanged && intake.fullName !== nextName) {
-          intake.fullName = nextName;
-          propagated = true;
-        }
-        if (emailChanged && intake.email !== nextEmailRaw) {
-          intake.email = nextEmailRaw;
-          propagated = true;
-        }
-      }
-    }
-  } else if (key === 'universities') {
-    const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
-    const nextName = typeof next.name === 'string' ? next.name.trim() : '';
-    if (nextName && nextName !== prevName) {
-      for (const tx of store.billing) {
-        if (tx.universityId === id && tx.universityName !== nextName) {
-          tx.universityName = nextName;
-          propagated = true;
-        }
-      }
-      for (const t of store.tickets) {
-        if (t.universityId === id && t.universityName !== nextName) {
-          t.universityName = nextName;
-          propagated = true;
-        }
-      }
-      for (const log of store.aiLogs) {
-        if (log.universityId === id && norm(log.universityName) === norm(prevName) && log.universityName !== nextName) {
-          log.universityName = nextName;
-          propagated = true;
-        }
-      }
-      if (prevName) {
-        for (const job of store.jobs) {
-          if (norm(job.universityName) === norm(prevName) && job.universityName !== nextName) {
-            job.universityName = nextName;
-            propagated = true;
+
+        if (payload.platformSettings !== undefined && session.role === 'super_admin') {
+          const rec = asRecord(payload.platformSettings);
+          if (rec && JSON.stringify(store.platformSettings) !== JSON.stringify(rec)) {
+            store.platformSettings = rec;
+            changed = true;
+            appliedCount += 1;
           }
         }
-        for (const app of store.uniApplications) {
-          if (norm(app.universityName) === norm(prevName) && app.universityName !== nextName) {
-            app.universityName = nextName;
-            propagated = true;
+
+        const emailKey = norm(session.email) || session.uid;
+        if (payload.teacherPreferences !== undefined && (session.role === 'teacher' || session.role === 'super_admin')) {
+          const rec = asRecord(payload.teacherPreferences);
+          if (rec && JSON.stringify(store.teacherPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
+            store.teacherPreferencesByUser[emailKey] = rec;
+            changed = true;
+            appliedCount += 1;
           }
         }
-      }
-    }
-  } else if (key === 'courses') {
-    const prevCode = typeof prev.code === 'string' ? prev.code.trim() : '';
-    const nextCode = typeof next.code === 'string' ? next.code.trim() : '';
-    if (nextCode && nextCode !== prevCode) {
-      for (const log of store.aiLogs) {
-        if (log.courseId === id && log.courseCode !== nextCode) {
-          log.courseCode = nextCode;
-          propagated = true;
-        }
-      }
-      for (const exp of store.exportHistory) {
-        if (exp.courseId === id && exp.courseCode !== nextCode) {
-          exp.courseCode = nextCode;
-          propagated = true;
-        }
-      }
-    }
-  } else if (key === 'departments') {
-    const prevName = typeof prev.name === 'string' ? prev.name.trim() : '';
-    const nextName = typeof next.name === 'string' ? next.name.trim() : '';
-    const uniId = typeof next.universityId === 'string' ? next.universityId.trim() : '';
-    if (prevName && nextName && nextName !== prevName) {
-      for (const intake of store.applicantIntakes) {
-        if (matchesTenant(intake, uniId) && norm(intake.departmentName) === norm(prevName)) {
-          intake.departmentName = nextName;
-          propagated = true;
-        }
-      }
-    }
-  }
 
-  return propagated;
-}
-
-export function mergeWorkspaceSync(
-  store: WorkspaceData,
-  payload: WorkspaceSyncPayload,
-  session: WorkspaceSession
-): { changed: boolean; appliedCount: number } {
-  let changed = false;
-  let appliedCount = 0;
-
-  if (payload.collections && typeof payload.collections === 'object' && !Array.isArray(payload.collections)) {
-    const incomingCollections = payload.collections as Record<string, unknown>;
-    const updatedEntities: Array<{ key: WorkspaceArrayKey; prev: AnyRecord; next: AnyRecord }> = [];
-    for (const key of WORKSPACE_ARRAY_KEYS) {
-      const rawList = incomingCollections[key];
-      if (!Array.isArray(rawList)) continue;
-
-      const currentList = store[key];
-      const byId = new Map<string, AnyRecord>();
-      for (const item of currentList) {
-        const id = getRecordId(key, item);
-        if (id) byId.set(id, item);
-      }
-
-      let colChanged = false;
-      for (const rawItem of rawList.slice(0, MAX_ITEMS_PER_COLLECTION)) {
-        const rec = asRecord(rawItem);
-        if (!rec) continue;
-        const id = getRecordId(key, rec);
-        if (!id || id.length > 160) continue;
-
-        const existing = byId.get(id);
-        if (!canWriteRecord(key, rec, existing, session, store)) continue;
-
-        if (JSON.stringify(existing) !== JSON.stringify(rec)) {
-          if (existing && (key === 'users' || key === 'universities' || key === 'courses' || key === 'departments')) {
-            updatedEntities.push({ key, prev: existing, next: rec });
+        if (payload.studentPreferences !== undefined && (session.role === 'student' || session.role === 'super_admin')) {
+          const rec = asRecord(payload.studentPreferences);
+          if (rec && JSON.stringify(store.studentPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
+            store.studentPreferencesByUser[emailKey] = rec;
+            changed = true;
+            appliedCount += 1;
           }
-          byId.set(id, rec);
-          colChanged = true;
-          appliedCount += 1;
         }
+
+        if (changed) {
+          store.version += 1;
+          store.updatedAt = new Date().toISOString();
+        }
+
+        return { changed, appliedCount };
       }
 
-      if (colChanged) {
-        store[key] = Array.from(byId.values()).slice(0, MAX_ITEMS_PER_COLLECTION);
-        changed = true;
+      export function loadWorkspaceDataFromFile(filePath: string): WorkspaceData {
+        const base = createEmptyWorkspaceData();
+        try {
+          if (!fs.existsSync(filePath)) return base;
+          const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<WorkspaceData>;
+          if (!raw || typeof raw !== 'object') return base;
+          if (typeof raw.version === 'number' && Number.isFinite(raw.version)) base.version = raw.version;
+          if (typeof raw.updatedAt === 'string') base.updatedAt = raw.updatedAt;
+          for (const key of WORKSPACE_ARRAY_KEYS) {
+            if (Array.isArray(raw[key])) {
+              base[key] = raw[key]
+                .map((item) => asRecord(item))
+                .filter((item): item is AnyRecord => item !== null)
+                .slice(0, MAX_ITEMS_PER_COLLECTION);
+            }
+          }
+          base.aiPolicy = asRecord(raw.aiPolicy);
+          base.platformSettings = asRecord(raw.platformSettings);
+          if (raw.teacherPreferencesByUser && typeof raw.teacherPreferencesByUser === 'object') {
+            base.teacherPreferencesByUser = (sanitizePlainValue(raw.teacherPreferencesByUser) || {}) as Record<string, AnyRecord>;
+          }
+          if (raw.studentPreferencesByUser && typeof raw.studentPreferencesByUser === 'object') {
+            base.studentPreferencesByUser = (sanitizePlainValue(raw.studentPreferencesByUser) || {}) as Record<string, AnyRecord>;
+          }
+        } catch {
+          return createEmptyWorkspaceData();
+        }
+        return base;
       }
-    }
 
-    for (const entry of updatedEntities) {
-      if (propagateDenormalizedEdits(store, entry.key, entry.prev, entry.next)) {
-        changed = true;
+      export function saveWorkspaceDataToFile(filePath: string, data: WorkspaceData): void {
+        const dir = path.dirname(filePath);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
+        fs.chmodSync(tmpPath, 0o600);
+        fs.renameSync(tmpPath, filePath);
       }
-    }
-  }
-
-  if (payload.deletedIds && typeof payload.deletedIds === 'object' && !Array.isArray(payload.deletedIds)) {
-    const incomingDeletes = payload.deletedIds as Record<string, unknown>;
-    for (const key of WORKSPACE_ARRAY_KEYS) {
-      const rawIds = incomingDeletes[key];
-      if (!Array.isArray(rawIds) || rawIds.length === 0) continue;
-      const toDelete = new Set(
-        rawIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 160)
-      );
-      if (toDelete.size === 0) continue;
-      const before = store[key].length;
-      store[key] = store[key].filter((rec) => {
-        const id = getRecordId(key, rec);
-        if (!toDelete.has(id)) return true;
-        return !canDeleteRecord(key, rec, session, store);
-      });
-      if (store[key].length !== before) {
-        changed = true;
-        appliedCount += before - store[key].length;
-      }
-    }
-  }
-
-  if (payload.aiPolicy !== undefined && (session.role === 'super_admin' || session.role === 'university_admin')) {
-    const rec = asRecord(payload.aiPolicy);
-    if (rec) {
-      const next =
-        session.role === 'super_admin'
-          ? rec
-          : { ...(store.aiPolicy || {}), tenantOverrides: rec.tenantOverrides ?? store.aiPolicy?.tenantOverrides };
-      if (JSON.stringify(store.aiPolicy) !== JSON.stringify(next)) {
-        store.aiPolicy = next;
-        changed = true;
-        appliedCount += 1;
-      }
-    }
-  }
-
-  if (payload.platformSettings !== undefined && session.role === 'super_admin') {
-    const rec = asRecord(payload.platformSettings);
-    if (rec && JSON.stringify(store.platformSettings) !== JSON.stringify(rec)) {
-      store.platformSettings = rec;
-      changed = true;
-      appliedCount += 1;
-    }
-  }
-
-  const emailKey = norm(session.email) || session.uid;
-  if (payload.teacherPreferences !== undefined && (session.role === 'teacher' || session.role === 'super_admin')) {
-    const rec = asRecord(payload.teacherPreferences);
-    if (rec && JSON.stringify(store.teacherPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
-      store.teacherPreferencesByUser[emailKey] = rec;
-      changed = true;
-      appliedCount += 1;
-    }
-  }
-
-  if (payload.studentPreferences !== undefined && (session.role === 'student' || session.role === 'super_admin')) {
-    const rec = asRecord(payload.studentPreferences);
-    if (rec && JSON.stringify(store.studentPreferencesByUser[emailKey]) !== JSON.stringify(rec)) {
-      store.studentPreferencesByUser[emailKey] = rec;
-      changed = true;
-      appliedCount += 1;
-    }
-  }
-
-  if (changed) {
-    store.version += 1;
-    store.updatedAt = new Date().toISOString();
-  }
-
-  return { changed, appliedCount };
-}
-
-export function loadWorkspaceDataFromFile(filePath: string): WorkspaceData {
-  const base = createEmptyWorkspaceData();
-  try {
-    if (!fs.existsSync(filePath)) return base;
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<WorkspaceData>;
-    if (!raw || typeof raw !== 'object') return base;
-    if (typeof raw.version === 'number' && Number.isFinite(raw.version)) base.version = raw.version;
-    if (typeof raw.updatedAt === 'string') base.updatedAt = raw.updatedAt;
-    for (const key of WORKSPACE_ARRAY_KEYS) {
-      if (Array.isArray(raw[key])) {
-        base[key] = raw[key]
-          .map((item) => asRecord(item))
-          .filter((item): item is AnyRecord => item !== null)
-          .slice(0, MAX_ITEMS_PER_COLLECTION);
-      }
-    }
-    base.aiPolicy = asRecord(raw.aiPolicy);
-    base.platformSettings = asRecord(raw.platformSettings);
-    if (raw.teacherPreferencesByUser && typeof raw.teacherPreferencesByUser === 'object') {
-      base.teacherPreferencesByUser = (sanitizePlainValue(raw.teacherPreferencesByUser) || {}) as Record<string, AnyRecord>;
-    }
-    if (raw.studentPreferencesByUser && typeof raw.studentPreferencesByUser === 'object') {
-      base.studentPreferencesByUser = (sanitizePlainValue(raw.studentPreferencesByUser) || {}) as Record<string, AnyRecord>;
-    }
-  } catch {
-    return createEmptyWorkspaceData();
-  }
-  return base;
-}
-
-export function saveWorkspaceDataToFile(filePath: string, data: WorkspaceData): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(tmpPath, 0o600);
-  fs.renameSync(tmpPath, filePath);
-}

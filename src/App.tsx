@@ -5690,6 +5690,7 @@ export default function App() {
                     correctCount: payload.correctCount,
                     pendingReviewCount: payload.pendingReviewCount,
                     questionGradingDetails: payload.questionGradingDetails,
+                    ...(payload.practiceToken ? { practiceToken: payload.practiceToken } : {}),
                     createdAt: nowStr,
                   },
                   ...prev,

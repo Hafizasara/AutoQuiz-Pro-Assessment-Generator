@@ -30,6 +30,7 @@ import {
   isBlockedHostnameLiteral,
   issueServerSessionToken,
   logSecurityEvent,
+  signPracticeQuizToken,
   verifyAuditChainIntegrity,
   verifyServerSessionToken,
   type ServerSessionClaims,
@@ -3760,10 +3761,29 @@ CRITICAL RULES:
         });
       }
 
+      const stamp = Date.now().toString(36);
+      const questionsWithIds = normalized.map((q, idx) => ({
+        id: `ai_prac_${stamp}_${idx}`,
+        ...q,
+      }));
+      const practiceToken = signPracticeQuizToken({
+        uid: session.uid,
+        universityId: session.universityId,
+        questions: questionsWithIds.map((q) => ({
+          id: q.id,
+          type: q.type as 'mcq' | 'short_answer',
+          prompt: q.prompt,
+          options: q.options,
+          correctAnswer: q.correctAnswer,
+          marks: q.marks,
+        })),
+      });
+
       recordTenantAiUsage(cleanUniId || session.universityId);
       recordUserAiUsage(effectiveUid);
       res.json({
-        questions: normalized,
+        questions: questionsWithIds,
+        practiceToken,
         model: usedModel,
         latencyMs: Date.now() - start,
       });

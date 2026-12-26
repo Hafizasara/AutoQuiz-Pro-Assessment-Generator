@@ -494,3 +494,78 @@ export function verifyServerSessionToken(token: string): ServerSessionClaims | n
   }
 }
 
+export interface PracticeQuizQuestionSnapshot {
+  id: string;
+  type: 'mcq' | 'short_answer';
+  prompt: string;
+  options: string[];
+  correctAnswer: string;
+  marks: number;
+}
+
+export interface PracticeQuizTokenClaims {
+  uid: string;
+  universityId: string;
+  questions: PracticeQuizQuestionSnapshot[];
+  iat: number;
+  exp: number;
+}
+
+const PRACTICE_TOKEN_TTL_MS = 4 * 60 * 60 * 1000;
+
+export function signPracticeQuizToken(params: {
+  uid: string;
+  universityId: string;
+  questions: PracticeQuizQuestionSnapshot[];
+}): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'AQP' }));
+  const payload: PracticeQuizTokenClaims = {
+    uid: params.uid,
+    universityId: params.universityId,
+    questions: params.questions.slice(0, 30),
+    iat: nowSec,
+    exp: nowSec + Math.floor(PRACTICE_TOKEN_TTL_MS / 1000),
+  };
+  const payloadB64 = base64UrlEncode(JSON.stringify(payload));
+  const data = `${headerB64}.${payloadB64}`;
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(data).digest();
+  return `${data}.${base64UrlEncode(sig)}`;
+}
+
+export function verifyPracticeQuizToken(token: string): PracticeQuizTokenClaims | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = JSON.parse(base64UrlDecode(headerB64)) as { alg?: string; typ?: string };
+    if (header.alg !== 'HS256' || header.typ !== 'AQP') return null;
+
+    const data = `${headerB64}.${payloadB64}`;
+    const expectedSigB64 = base64UrlEncode(
+      crypto.createHmac('sha256', SESSION_SIGNING_SECRET).update(data).digest()
+    );
+    const actualBuf = Buffer.from(sigB64, 'utf8');
+    const expectedBuf = Buffer.from(expectedSigB64, 'utf8');
+    if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+      return null;
+    }
+
+    const payload = JSON.parse(base64UrlDecode(payloadB64)) as Partial<PracticeQuizTokenClaims>;
+    if (
+      typeof payload.uid !== 'string' ||
+      typeof payload.universityId !== 'string' ||
+      !Array.isArray(payload.questions) ||
+      typeof payload.exp !== 'number'
+    ) {
+      return null;
+    }
+    if (payload.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload as PracticeQuizTokenClaims;
+  } catch {
+    return null;
+  }
+}
+
